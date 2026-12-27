@@ -1,0 +1,22 @@
+name = "otelTest"
+defaultTargets = ["test"]
+testDriver = "test"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "leanin-otel"
+path = ".."
+
+[[require]]
+name = "leanin"
+git = "https://github.com/scidonia/leanin"
+rev = "919801f4aae2acb81992d727fce05d5dc84fe33e"
+
+[[lean_lib]]
+name = "OtelTest"
+
+[[lean_exe]]
+name = "test"
+root = "OtelTest"

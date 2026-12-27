@@ -1,0 +1,5 @@
+.lake/
+test/.lake/
+.direnv/
+result
+result-*
