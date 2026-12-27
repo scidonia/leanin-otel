@@ -1,0 +1,28 @@
+import Lake
+open System Lake DSL
+
+package «leanin-otel» where
+  version := v!"0.1.0"
+  license := "Apache-2.0"
+  licenseFiles := #["LICENSE", "NOTICE"]
+  fixedToolchain := true
+  leanOptions := #[⟨`warningAsError, true⟩]
+
+require leanin from git "https://github.com/scidonia/leanin" @ "919801f4aae2acb81992d727fce05d5dc84fe33e"
+
+@[default_target]
+lean_lib Otel where
+  globs := #[.one `Otel, .submodules `Otel]
+
+/-- The suite is a separate package so its dependencies stay out of consumers' graphs. -/
+@[test_driver]
+script tests (args) do
+  let lake ← IO.appPath
+  let suite ← IO.Process.spawn {
+    cmd := lake.toString
+    args := #["test"] ++ args.toArray
+    cwd := some (__dir__ / "test")
+    env := #[("LEAN_PATH", none), ("LEAN_SRC_PATH", none), ("LAKE", none), ("LAKE_HOME", none),
+      ("LAKE_PKG_URL_MAP", none), ("ELAN_TOOLCHAIN", none)]
+  }
+  suite.wait
