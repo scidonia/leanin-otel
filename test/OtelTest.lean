@@ -5,6 +5,9 @@ import OtelTest.Testing
 import OtelTest.Otlp
 import OtelTest.Config
 import OtelTest.Resource
+import OtelTest.OtlpHttp
+import OtelTest.Console
+import OtelTest.File
 
 open OtelTest
 
@@ -16,5 +19,8 @@ def main : IO UInt32 :=
     ("testing", checkTesting),
     ("otlp", checkOtlp),
     ("config", checkConfig),
-    ("resource", checkResource)
+    ("resource", checkResource),
+    ("otlphttp", checkOtlpHttp),
+    ("console", checkConsole),
+    ("file", checkFile)
   ]
