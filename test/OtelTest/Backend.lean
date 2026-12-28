@@ -3,16 +3,11 @@ import Otel
 import Otel.Install
 import Otel.Export
 import Otel.Export.Backend
-import Otel.Export.OtlpHttpBackend
-import Otel.Export.Transport
 import Otel.Testing
 
 namespace OtelTest
 
-open Otel Otel.Install Otel.Export.Backend Otel.Export.Transport
-
-private abbrev HttpReq := Otel.Export.Transport.HttpRequest
-private abbrev HttpResp := Otel.Export.Transport.HttpResponse
+open Otel Otel.Install Otel.Export.Backend
 
 private def fixedTraceId : TraceId := ⟨0x0102030405060708, 0x090a0b0c0d0e0f10⟩
 private def fixedSpanId : SpanId := ⟨0x1112131415161718⟩
@@ -35,29 +30,20 @@ private def runBounded {α : Type} (act : IO α) (timeoutMs : Nat := 3000) :
   | some (Except.error _) => pure none
   | none => pure none
 
-private def recordingTransport (requests : IO.Ref (List HttpReq)) : Transport :=
-  { name := "recording"
-    send := fun request => do
-      requests.modify (· ++ [request])
-      pure (Except.ok ({ status := 200, body := "{}" } : HttpResp)) }
-
 private structure TestEnv where
-  requests : IO.Ref (List HttpReq)
   console : IO.Ref (List String)
   warns : IO.Ref (List String)
   failures : IO.Ref (List ExportFailure)
 
 private def mkTestEnv : IO TestEnv := do
   pure
-    { requests := ← IO.mkRef ([] : List HttpReq)
-      console := ← IO.mkRef ([] : List String)
+    { console := ← IO.mkRef ([] : List String)
       warns := ← IO.mkRef ([] : List String)
       failures := ← IO.mkRef ([] : List ExportFailure) }
 
 private def optionsFor (te : TestEnv)
-    (backends : Option (List OtlpBackend) := none) : Options :=
+    (backends : List OtlpBackend := []) : Options :=
   { clock := Clock.fixed 1700000000000000000
-    transport := recordingTransport te.requests
     consoleWrite := fun line => te.console.modify (· ++ [line])
     errorReporter := fun failure => te.failures.modify (· ++ [failure])
     newTraceId := pure fixedTraceId
@@ -125,9 +111,6 @@ private def mkFakeBackend (backendName : String) (protocols : List Protocol)
 private def allFakeRecords (rec : FakeRecords) : IO (List ObservedExport) := do
   pure ((← rec.trace.get) ++ (← rec.log.get) ++ (← rec.metric.get))
 
-private def reqByUrl? (requests : List HttpReq) (url : String) : Option HttpReq :=
-  requests.find? (fun r => r.url == url)
-
 private def checkBackendSelection (h : Harness) : IO Unit := do
   let te ← mkTestEnv
   let recJson ← newFakeRecords
@@ -157,7 +140,7 @@ private def checkBackendSelection (h : Harness) : IO Unit := do
       traces := { parsed.config.traces with enabled := false }
       logs := { parsed.config.logs with enabled := false }
       metrics := { parsed.config.metrics with enabled := false } }
-  let opts := optionsFor te (some [jsonBackend, protoBackend, grpcBackend, decoyBackend])
+  let opts := optionsFor te [jsonBackend, protoBackend, grpcBackend, decoyBackend]
   let bundle ← Otel.Install.install config opts
   try
     checkEq h "B1 install warnings empty" bundle.warnings ([] : List InstallWarning)
@@ -169,7 +152,6 @@ private def checkBackendSelection (h : Harness) : IO Unit := do
     let counter ← bundle.meter.counter "b1-metric" {}
     counter.addInt 2
     checkEq h "B1 flush bounded" ((← runBounded bundle.flush) == some ()) true
-    checkEq h "B1 transport untouched" (← te.requests.get) ([] : List HttpReq)
     checkEq h "B1 traces select json backend with effective config"
       (← recJson.trace.get)
       ([ { backend := "json", exporterName := "json-traces"
@@ -237,7 +219,7 @@ private def checkBackendFirstMatchSharedSession (h : Harness) : IO Unit := do
     , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
   let parsed := Config.parse env
   checkEq h "B2 parse warnings empty" parsed.warnings ([] : List Warning)
-  let opts := optionsFor te (some [sharedBackend, secondBackend])
+  let opts := optionsFor te [sharedBackend, secondBackend]
   let bundle ← Otel.Install.install parsed.config opts
   try
     checkEq h "B2 install warnings empty" bundle.warnings ([] : List InstallWarning)
@@ -274,7 +256,6 @@ private def checkBackendFirstMatchSharedSession (h : Harness) : IO Unit := do
       ((← runBounded bundle.shutdown) == some ()) true
     checkEq h "B2 repeated shutdown keeps count one"
       ((← recShared.shutdowns.get), (← recSecond.shutdowns.get)) (1, 0)
-    checkEq h "B2 transport untouched" (← te.requests.get) ([] : List HttpReq)
   finally
     let _ ← runBounded bundle.shutdown
 
@@ -292,7 +273,7 @@ private def checkBackendUnlinked (h : Harness) : IO Unit := do
     , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
   let parsed := Config.parse env
   checkEq h "B3 parse warnings empty" parsed.warnings ([] : List Warning)
-  let opts := optionsFor te (some [jsonBackend])
+  let opts := optionsFor te [jsonBackend]
   let bundle ← Otel.Install.install parsed.config opts
   try
     checkEq h "B3 unlinked protocol warning emitted"
@@ -313,7 +294,6 @@ private def checkBackendUnlinked (h : Harness) : IO Unit := do
     checkEq h "B3 flush bounded" ((← runBounded bundle.flush) == some ()) true
     checkEq h "B3 shutdown bounded" ((← runBounded bundle.shutdown) == some ()) true
     checkEq h "B3 unstarted session never shut down" (← recJson.shutdowns.get) 0
-    checkEq h "B3 no transport requests" (← te.requests.get) ([] : List HttpReq)
   finally
     let _ ← runBounded bundle.shutdown
 
@@ -324,29 +304,27 @@ private def checkBackendUnlinked (h : Harness) : IO Unit := do
     , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
   let parsedEmpty := Config.parse envEmpty
   let bundleEmpty ← Otel.Install.install parsedEmpty.config
-    (optionsFor teEmpty (some ([] : List OtlpBackend)))
+    (optionsFor teEmpty ([] : List OtlpBackend))
   try
-    checkEq h "B3 some [] links no backend and omits all OTLP exporters"
+    checkEq h "B3 empty list links no backend and omits all OTLP exporters"
       bundleEmpty.warnings
       ([ InstallWarning.unlinkedProtocol Signal.traces "http/json"
        , InstallWarning.unlinkedProtocol Signal.logs "http/json"
        , InstallWarning.unlinkedProtocol Signal.metrics "http/json"
        , InstallWarning.noExporter [Signal.traces, Signal.logs, Signal.metrics] ]
         : List InstallWarning)
-    checkEq h "B3 some [] warning message names http/json"
+    checkEq h "B3 empty list warning message names http/json"
       (InstallWarning.message (.unlinkedProtocol .logs "http/json"))
       "logs: requested OTLP protocol 'http/json' has no linked backend; exporter omitted"
-    checkEq h "B3 some [] warn sink emits in order"
+    checkEq h "B3 empty list warn sink emits in order"
       (← teEmpty.warns.get)
       (bundleEmpty.warnings.map InstallWarning.message)
-    checkEq h "B3 some [] bundle inert" true
+    checkEq h "B3 empty list bundle inert" true
       (bundleEmpty.activeSignals == ([] : List Signal) && bundleEmpty.isInert)
-    checkEq h "B3 some [] flush bounded"
+    checkEq h "B3 empty list flush bounded"
       ((← runBounded bundleEmpty.flush) == some ()) true
-    checkEq h "B3 some [] shutdown bounded"
+    checkEq h "B3 empty list shutdown bounded"
       ((← runBounded bundleEmpty.shutdown) == some ()) true
-    checkEq h "B3 some [] no transport requests"
-      (← teEmpty.requests.get) ([] : List HttpReq)
   finally
     let _ ← runBounded bundleEmpty.shutdown
 
@@ -360,7 +338,7 @@ private def checkBackendUnlinked (h : Harness) : IO Unit := do
       logs := { exporters := [] }
       metrics := { exporters := [] } }
   let bundleUnsupported ← Otel.Install.install configUnsupported
-    (optionsFor teUnsupported (some [jsonBackend]))
+    (optionsFor teUnsupported [jsonBackend])
   try
     checkEq h "B3 unsupported protocol remains distinct from unlinked"
       bundleUnsupported.warnings
@@ -378,67 +356,6 @@ private def checkBackendUnlinked (h : Harness) : IO Unit := do
   finally
     let _ ← runBounded bundleUnsupported.shutdown
 
-private def checkDefaultHttpAdapter (h : Harness) : IO Unit := do
-  let te ← mkTestEnv
-  let env : List (String × String) :=
-    [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
-    , ("OTEL_TRACES_EXPORTER", "otlp")
-    , ("OTEL_LOGS_EXPORTER", "otlp")
-    , ("OTEL_METRICS_EXPORTER", "none")
-    , ("OTEL_BSP_SCHEDULE_DELAY", "0")
-    , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
-  let parsed := Config.parse env
-  checkEq h "B4 parse warnings empty" parsed.warnings ([] : List Warning)
-  let opts := optionsFor te
-  let bundle ← Otel.Install.install parsed.config opts
-  try
-    checkEq h "B4 default backend warnings only inert metrics"
-      bundle.warnings
-      ([ InstallWarning.noExporter [Signal.metrics]] : List InstallWarning)
-    checkEq h "B4 active traces and logs" bundle.activeSignals
-      [Signal.traces, Signal.logs]
-    let span ← bundle.tracer.startSpan "b4-span"
-    span.endSpan
-    Logger.info bundle.logger (Value.string "b4-log")
-    checkEq h "B4 flush bounded" ((← runBounded bundle.flush) == some ()) true
-    let requests := ← te.requests.get
-    checkEq h "B4 default HTTP adapter sends both requests"
-      (requests.length, (requests.map (fun r => r.url)).eraseDups.length) (2, 2)
-    let traceReq := reqByUrl? requests "http://127.0.0.1:4318/v1/traces"
-    let logReq := reqByUrl? requests "http://127.0.0.1:4318/v1/logs"
-    check h "B4 trace request carries span JSON and content type"
-      (match traceReq with
-       | some req =>
-           req.method == "POST" &&
-             req.headers.contains ("Content-Type", "application/json") &&
-             req.body.contains "b4-span"
-       | none => false)
-      "missing or malformed trace request"
-    check h "B4 log request carries log JSON and content type"
-      (match logReq with
-       | some req =>
-           req.method == "POST" &&
-             req.headers.contains ("Content-Type", "application/json") &&
-             req.body.contains "b4-log"
-       | none => false)
-      "missing or malformed log request"
-    checkEq h "B4 no export failures" (← te.failures.get) ([] : List ExportFailure)
-    checkEq h "B4 shutdown bounded" ((← runBounded bundle.shutdown) == some ()) true
-    checkEq h "B4 repeated shutdown bounded"
-      ((← runBounded bundle.shutdown) == some ()) true
-    let directBackend := Otel.Export.OtlpHttpBackend.backend (recordingTransport te.requests)
-    checkEq h "B4 default HTTP backend name" directBackend.name "otlp-http"
-    checkEq h "B4 default HTTP backend advertises both HTTP protocols"
-      directBackend.protocols [Protocol.httpJson, Protocol.httpProtobuf]
-    match ← directBackend.start parsed.config with
-    | Except.ok session =>
-        session.shutdown
-        check h "B4 default HTTP session starts and shuts down" true
-    | Except.error _ =>
-        check h "B4 default HTTP session starts and shuts down" false
-  finally
-    let _ ← runBounded bundle.shutdown
-
 private def checkBackendLogSinks (h : Harness) : IO Unit := do
   let te ← mkTestEnv
   let recEnv ← newFakeRecords
@@ -455,7 +372,7 @@ private def checkBackendLogSinks (h : Harness) : IO Unit := do
   checkEq h "B5 env parse warnings empty" parsed.warnings ([] : List Warning)
   let config :=
     { parsed.config with logSinks := [{ kind := .stdout, enabled := false }] }
-  let bundle ← Otel.Install.install config (optionsFor te (some [envBackend]))
+  let bundle ← Otel.Install.install config (optionsFor te [envBackend])
   try
     checkEq h "B5 env log sink uses linked backend and warns only inert signals"
       bundle.warnings
@@ -470,7 +387,6 @@ private def checkBackendLogSinks (h : Harness) : IO Unit := do
            endpoint := some "http://logs.example:4317"
            enabled := true, timeoutMs := 10000, certificate := none
            headers := [] } ] : List ObservedExport)
-    checkEq h "B5 env transport untouched" (← te.requests.get) ([] : List HttpReq)
     checkEq h "B5 env flush does not shut down session" (← recEnv.shutdowns.get) 0
     checkEq h "B5 env shutdown bounded" ((← runBounded bundle.shutdown) == some ()) true
     checkEq h "B5 env session shut down once" (← recEnv.shutdowns.get) 1
@@ -497,7 +413,7 @@ private def checkBackendLogSinks (h : Harness) : IO Unit := do
             otlp :=
               { endpoint := some "http://prog.example:4317"
                 protocol := Protocol.grpc } } ] }
-  let progBundle ← Otel.Install.install progConfig (optionsFor teProg (some [progBackend]))
+  let progBundle ← Otel.Install.install progConfig (optionsFor teProg [progBackend])
   try
     checkEq h "B5 programmatic log sink uses linked backend"
       progBundle.warnings
@@ -513,8 +429,6 @@ private def checkBackendLogSinks (h : Harness) : IO Unit := do
            endpoint := some "http://prog.example:4317"
            enabled := true, timeoutMs := 10000, certificate := none
            headers := [] } ] : List ObservedExport)
-    checkEq h "B5 programmatic transport untouched"
-      (← teProg.requests.get) ([] : List HttpReq)
     checkEq h "B5 programmatic flush does not shut down session"
       (← recProg.shutdowns.get) 0
     checkEq h "B5 programmatic shutdown bounded"
@@ -535,7 +449,7 @@ private def checkBackendLogSinks (h : Harness) : IO Unit := do
               { endpoint := some "http://prog.example:4317"
                 protocol := Protocol.grpc } } ] }
   let unlinkedBundle ← Otel.Install.install unlinkedConfig
-    (optionsFor teUnlinked (some ([] : List OtlpBackend)))
+    (optionsFor teUnlinked ([] : List OtlpBackend))
   try
     checkEq h "B5 programmatic unlinked protocol warns explicitly"
       unlinkedBundle.warnings
@@ -554,8 +468,6 @@ private def checkBackendLogSinks (h : Harness) : IO Unit := do
       ((← runBounded unlinkedBundle.flush) == some ()) true
     checkEq h "B5 programmatic unlinked shutdown bounded"
       ((← runBounded unlinkedBundle.shutdown) == some ()) true
-    checkEq h "B5 programmatic unlinked no transport requests"
-      (← teUnlinked.requests.get) ([] : List HttpReq)
   finally
     let _ ← runBounded unlinkedBundle.shutdown
 
@@ -563,7 +475,7 @@ private def checkBackendLogSinks (h : Harness) : IO Unit := do
   let envUnlinkedConfig :=
     { parsed.config with logSinks := [{ kind := .stdout, enabled := false }] }
   let envUnlinkedBundle ← Otel.Install.install envUnlinkedConfig
-    (optionsFor teEnvUnlinked (some ([] : List OtlpBackend)))
+    (optionsFor teEnvUnlinked ([] : List OtlpBackend))
   try
     checkEq h "B5 env unlinked protocol warns explicitly"
       envUnlinkedBundle.warnings
@@ -580,8 +492,6 @@ private def checkBackendLogSinks (h : Harness) : IO Unit := do
       ((← runBounded envUnlinkedBundle.flush) == some ()) true
     checkEq h "B5 env unlinked shutdown bounded"
       ((← runBounded envUnlinkedBundle.shutdown) == some ()) true
-    checkEq h "B5 env unlinked no transport requests"
-      (← teEnvUnlinked.requests.get) ([] : List HttpReq)
   finally
     let _ ← runBounded envUnlinkedBundle.shutdown
 
@@ -589,7 +499,6 @@ def checkBackend (h : Harness) : IO Unit := do
   checkBackendSelection h
   checkBackendFirstMatchSharedSession h
   checkBackendUnlinked h
-  checkDefaultHttpAdapter h
   checkBackendLogSinks h
 
 end OtelTest

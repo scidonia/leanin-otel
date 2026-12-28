@@ -3,6 +3,7 @@ import OtelTest.Collector
 import OtelTest.LeanIn.Harness
 import Otel
 import Otel.Install
+import Otel.Export.OtlpHttpBackend
 import Otel.Testing
 import LeanIn.Task.Basic
 import LeanIn.Task.Error
@@ -229,6 +230,7 @@ def checkE2E (h : Harness) : IO Unit := do
     let manualClock ← Otel.Testing.ManualClock.new t0 0
     let opts : Options :=
       { clock := manualClock.clock
+        otlpBackends := [Otel.Export.OtlpHttpBackend.backend]
         errorReporter := fun failure => failures.modify (· ++ [failure])
         newTraceId := pure fixedTraceId
         newSpanId := pure fixedSpanId

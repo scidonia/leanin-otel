@@ -95,7 +95,7 @@
    "name": "«transport-std»",
    "manifestFile": "lake-manifest.json",
    "inputRev": "v0.34.3",
-   "inherited": true,
+   "inherited": false,
    "configFile": "lakefile.lean"},
   {"type": "path",
    "scope": "",

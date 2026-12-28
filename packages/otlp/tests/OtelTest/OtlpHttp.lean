@@ -3,6 +3,7 @@ import Otel
 import Otel.Export
 import Otel.Export.Transport
 import Otel.Export.OtlpHttp
+import Otel.Export.OtlpHttpBackend
 import Otel.Install
 import Otel.Testing
 import Std.Async.TCP
@@ -1265,7 +1266,7 @@ private def checkPc2Install (h : Harness) : IO Unit := do
     (fun _ => pure (Except.ok ({ status := 200 } : HttpResp)))
   let opts : Otel.Install.Options :=
     { clock := manualClock.clock
-      transport := transport
+      otlpBackends := [Otel.Export.OtlpHttpBackend.backend transport]
       errorReporter := fun failure => failures.modify (· ++ [failure])
       newTraceId := pure pc2TraceId
       newSpanId := pure pc2SpanId
@@ -1560,7 +1561,7 @@ private def checkPc3 (h : Harness) : IO Unit := do
     let manualClock ← Otel.Testing.ManualClock.new pc3MetricStart 0
     let opts : Otel.Install.Options :=
       { clock := manualClock.clock
-        transport := Otel.Export.Transport.defaultTransport
+        otlpBackends := [Otel.Export.OtlpHttpBackend.backend]
         errorReporter := fun failure => failures.modify (· ++ [failure])
         newTraceId := pure pc3TraceId
         newSpanId := pure pc3SpanId
@@ -1650,9 +1651,9 @@ private structure TlsCollector where
   stop : IO Unit
 
 private def repoRootPath : IO System.FilePath := do
-  let parent := System.FilePath.mk ".."
-  if ← System.FilePath.pathExists (parent / "lakefile.lean") then
-    pure parent
+  let candidate := System.FilePath.mk "../.."
+  if ← System.FilePath.pathExists (candidate / "lakefile.lean") then
+    pure candidate
   else
     pure (System.FilePath.mk ".")
 

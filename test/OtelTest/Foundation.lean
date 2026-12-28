@@ -150,6 +150,19 @@ private def checkManifest (h : Harness) (label : String) (path : System.FilePath
               checkEq h s!"F9 {label} leanin-core dir" (getStr? p "dir")
                 (some ".lake/packages/leanin/leanin-core")
               checkEq h s!"F9 {label} leanin-core inherited" (getBool? p "inherited") (some true)
+          let names := pkgs.filterMap (fun p => getStr? p "name")
+          let forbiddenNames : List String :=
+            ["http", "«transport-std»", "«transport-leanin»", "sc-http-lean",
+              "sc_tls", "«leanin-grpc»", "leanin-grpc", "protobuf", "binary"]
+          let present := names.filter (fun n => forbiddenNames.contains n)
+          check h s!"F9 {label} manifest omits transport and OTLP dependency packages"
+            present.isEmpty (reprStr present)
+          let urls := pkgs.filterMap (fun p => getStr? p "url")
+          let forbiddenUrls := urls.filter (fun u =>
+            u.contains "sc-http-lean" || u.contains "sc-tls-lean" ||
+              u.contains "leanin-grpc" || u.contains "protobuf")
+          check h s!"F9 {label} manifest omits transport and OTLP dependency sources"
+            forbiddenUrls.isEmpty (reprStr forbiddenUrls)
 
 private def words (s : String) : List String :=
   ((s.splitOn " ").flatMap (fun w => w.splitOn "\t")).map trimStr |>.filter (fun w => !w.isEmpty)

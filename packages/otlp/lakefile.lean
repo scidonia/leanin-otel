@@ -12,6 +12,7 @@ package «leanin-otel-otlp» where
   version := v!"0.1.0"
   license := "Apache-2.0"
   fixedToolchain := true
+  precompileImports := true
   leanOptions := #[⟨`warningAsError, true⟩]
 
 /-- The root SDK package, supplying shared configuration, export interfaces and JSON encoders. -/
@@ -25,6 +26,9 @@ require http from git "https://github.com/scidonia/sc-http-lean.git" @ "v0.34.3"
 
 /-- The LeanIn HTTP/2 and TLS client adapter, a subpackage of `sc-http-lean`. -/
 require «transport-leanin» from git "https://github.com/scidonia/sc-http-lean.git" @ "v0.34.3" / "packages/transport-leanin"
+
+/-- The `Std.Async` HTTP/1.1 and TLS transport adapter, a subpackage of `sc-http-lean`. -/
+require «transport-std» from git "https://github.com/scidonia/sc-http-lean.git" @ "v0.34.3" / "packages/transport-std"
 
 /-- LeanIn, pinned to the `v0.36.0` release tag. -/
 require leanin from git "https://github.com/scidonia/leanin" @ "v0.36.0"
@@ -40,10 +44,18 @@ require protobuf from git "https://github.com/Lean-zh/protobuf.git" @ "v0.4.0"
 lean_lib OtelOtlp where
   srcDir := "."
   globs := #[
+    .one `OtelOtlp,
+    .one `Otel.Export.Http,
+    .one `Otel.Export.Http.Types,
+    .one `Otel.Export.Http.TransportStd,
+    .one `Otel.Export.Transport,
+    .one `Otel.Export.OtlpHttp,
+    .one `Otel.Export.OtlpHttpBackend,
     .one `Otel.Grpc.Endpoint,
     .one `Otel.Grpc.Client,
     .one `Otel.Grpc.Exporter,
     .one `Otel.Grpc.Backend,
+    .one `Otel.Otlp.Protobuf,
     .one `Otel.Otlp.Backends
   ]
 
@@ -69,6 +81,35 @@ lean_exe «grpc-s1-contract» where
   srcDir := "tests/scenarios"
   moreLinkArgs := #["-luv", "-lssl", "-lcrypto"]
 
+/-- The loopback behavior contract executable for shared-config HTTP and gRPC backend selection. -/
+lean_exe «backends-s2-contract» where
+  root := `S2Backends
+  srcDir := "tests/scenarios"
+  moreLinkArgs := #["-luv", "-lssl", "-lcrypto"]
+
+/-- The migrated HTTP, protobuf, OTLP and install test library run against the package build. -/
+lean_lib OtlpTest where
+  srcDir := "tests"
+  globs := #[
+    .one `OtlpTest,
+    .one `OtelTest.Foundation,
+    .one `OtelTest.LeanIn.Harness,
+    .one `OtelTest.OtlpHttp,
+    .one `OtelTest.Collector,
+    .one `OtelTest.E2E,
+    .one `OtelTest.Backend,
+    .one `OtelTest.Install,
+    .one `OtelTest.Console,
+    .one `OtelTest.Protobuf
+  ]
+
+/-- The migrated package test suite executable. -/
+lean_exe «otlp-suite» where
+  root := `OtlpSuite
+  srcDir := "tests"
+  supportInterpreter := true
+  moreLinkArgs := #["-luv", "-lssl", "-lcrypto"]
+
 /-- The loopback real-collector smoke executable, invoked explicitly with the collector script. -/
 lean_exe «grpc-collector-smoke» where
   root := `CollectorSmoke
@@ -92,4 +133,8 @@ script test (args) do
   if first != 0 then
     pure first
   else
-    runExe "grpc-otlp-smoke"
+    let second ← runExe "grpc-otlp-smoke"
+    if second != 0 then
+      pure second
+    else
+      runExe "otlp-suite"

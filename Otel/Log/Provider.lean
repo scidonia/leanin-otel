@@ -5,8 +5,6 @@ import Otel.Config
 import Otel.Export
 import Otel.Export.Console
 import Otel.Export.File
-import Otel.Export.OtlpHttp
-import Otel.Export.Transport
 
 /-!
 Logger providers binding log handles to a resource, clock and optional export queue, plus the
@@ -144,10 +142,10 @@ def fileSink (config : Config := {}) (minSeverityNumber : Nat := 0) (enabled : B
 
 /-- Build a log sink from a backend-provided OTLP log exporter factory.
 
-This is the backend-aware OTLP sink construction used by `Otel.Install`: the same format
-validation and disabled-policy handling as `otlpSink` run before `makeExporter` is called with
-the effective `Config` whose `logs` signal is marked enabled, so no backend session starts for a
-disabled sink or unsupported console format. -/
+This is the backend-aware OTLP sink construction used by `Otel.Install`: format validation and
+disabled-policy handling run before `makeExporter` is called with the effective `Config` whose
+`logs` signal is marked enabled, so no backend session starts for a disabled sink or unsupported
+console format. -/
 def otlpSinkWithExporter (config : Config := {}) (minSeverityNumber : Nat := 0)
     (enabled : Bool := true) (delivery : SinkDelivery := .async)
     (makeExporter : Config → IO (Except ExportError LogExporter))
@@ -167,27 +165,6 @@ def otlpSinkWithExporter (config : Config := {}) (minSeverityNumber : Nat := 0)
     | Except.ok exporter =>
         let sink ← buildExporterSink exporter "otlp" minSeverityNumber delivery reporter clock
         pure (.ok sink)
-
-/-- Build a log sink encoding records as OTLP/HTTP through `Otel.Export.OtlpHttp.logsExporter`.
-
-Encoding follows `config.logs.protocol`: `http/json` passes each `LogRecord` unflattened to
-`Otel.Otlp.encodeLogs`, and `http/protobuf` passes it to `Otel.Otlp.Protobuf.encodeLogs`,
-preserving typed bodies, ordered and duplicate attributes, timestamps, severity, span context,
-resource and scope. The effective `config.logs` signal configuration is enabled on a copy so the
-exporter refuses only a missing endpoint or unsupported protocol (surfaced as `ExportError` with
-operation `"configure"`). Only the OTLP format is supported; `config.console.format` must be
-`.otlp`. A disabled policy returns an inert sink before format validation or exporter
-construction, so no transport or worker side effects occur. -/
-def otlpSink (config : Config := {}) (minSeverityNumber : Nat := 0) (enabled : Bool := true)
-    (delivery : SinkDelivery := .async)
-    (transport : Otel.Export.Transport.Transport := Otel.Export.Transport.defaultTransport)
-    (reporter : SinkFailureReporter := defaultSinkFailureReporter)
-    (clock : Clock := Clock.system) : IO (Except ExportError LogSink) :=
-  otlpSinkWithExporter config (minSeverityNumber := minSeverityNumber) (enabled := enabled)
-    (delivery := delivery)
-    (makeExporter := fun effective =>
-      pure (Otel.Export.OtlpHttp.logsExporter effective transport))
-    (reporter := reporter) (clock := clock)
 
 end Log
 

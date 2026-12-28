@@ -2,9 +2,6 @@
 import Otel.Config
 import Otel.Resource
 import Otel.Export
-import Otel.Export.Transport
-import Otel.Export.OtlpHttp
-import Otel.Export.OtlpHttpBackend
 import Otel.Export.Backend
 import Otel.Export.Console
 import Otel.Export.File
@@ -23,9 +20,9 @@ active signal list, warnings and lifecycle operations.
 
 A signal is active when `OTEL_SDK_DISABLED` is not true and its configured exporter list is
 nonempty and yields at least one usable exporter. Exporters are built in configured list order:
-`otlp` selects the first backend in `Options.otlpBackends` (defaulting to
-`[Otel.Export.OtlpHttpBackend.backend options.transport]`) whose `protocols` contain the signal's
-resolved protocol and uses that backend session's exporter with the signal marked enabled,
+`otlp` selects the first backend in `Options.otlpBackends` (empty by default, so no OTLP backend
+is linked unless the application passes one) whose `protocols` contain the signal's resolved
+protocol and uses that backend session's exporter with the signal marked enabled,
 `console` uses `Otel.Export.Console` with the configured console format, `flat` uses
 `Otel.Export.Console` with the format forced to `.flat` (there is no standalone flat exporter),
 and `file` uses `Otel.Export.File`. A requested OTLP protocol outside the known set emits an
@@ -56,13 +53,9 @@ idempotent. Backend sessions start lazily, once per selected backend per install
 shared across all signals and log-sink paths; a disabled SDK or an installation with no matching
 OTLP request starts none.
 
-`Options.transport` defaults to `Otel.Export.Transport.defaultTransport`, the repository's pinned
-`sc-http-lean` `transport-std` adapter for OTLP/HTTP export (plain HTTP or verified-TLS HTTPS,
-per-signal exchange deadlines, optional CA file from the signal's `certificate`), and remains the
-injectable HTTP transport seam used by the default `OtlpHttpBackend` and by `Log.otlpSink`.
-`Options.otlpBackends` defaults to `none`, which links the default HTTP backend over
-`options.transport`; `some backends` links exactly those backends, including `some []` linking
-none.
+`Options.otlpBackends` defaults to `[]`, linking no OTLP backend by default; an application that
+wants OTLP export passes an explicit backend list such as `Otel.Otlp.backends` from the optional
+OTLP package.
 -/
 
 
@@ -112,7 +105,6 @@ end InstallWarning
 /-- Injectable seams and defaults for installation. -/
 structure Options where
   clock : Clock := Clock.system
-  transport : Export.Transport.Transport := Export.Transport.defaultTransport
   consoleWrite : String → IO Unit := IO.println
   errorReporter : ErrorReporter := defaultErrorReporter
   newTraceId : IO TraceId := TraceId.random
@@ -125,7 +117,7 @@ structure Options where
   stdoutWrite : String → IO Unit := IO.print
   stderrWrite : String → IO Unit := IO.eprint
   extraLogSinks : List LogSink := []
-  otlpBackends : Option (List OtlpBackend) := none
+  otlpBackends : List OtlpBackend := []
 
 /-- Installed telemetry bundle and its lifecycle operations. -/
 structure Telemetry where
@@ -145,11 +137,6 @@ private def setSignalEnabled (config : Config) (signal : Signal) (enabled : Bool
   | .traces => { config with traces := { config.traces with enabled := enabled } }
   | .logs => { config with logs := { config.logs with enabled := enabled } }
   | .metrics => { config with metrics := { config.metrics with enabled := enabled } }
-
-private def effectiveBackends (options : Options) : List OtlpBackend :=
-  match options.otlpBackends with
-  | some backends => backends
-  | none => [Otel.Export.OtlpHttpBackend.backend options.transport]
 
 private structure BackendRegistry where
   backends : List OtlpBackend
@@ -431,7 +418,7 @@ private def installCore (config : Config) (resource : Resource)
   let mut installWarnings : List InstallWarning := []
   let mut activeSignals : List Signal := []
   let mut inertSignals : List Signal := []
-  let registry ← BackendRegistry.new (effectiveBackends options)
+  let registry ← BackendRegistry.new options.otlpBackends
 
   let mut tracesQueue : Option (ExportQueue SpanData) := none
   let mut logsQueue : Option (ExportQueue LogRecord) := none

@@ -2,6 +2,7 @@
 import Otel.Export
 import Otel.Config
 import Otel.Otlp
+import Otel.Otlp.Protobuf
 import Otel.Export.Transport
 
 /-!
@@ -16,8 +17,8 @@ sends one HTTP/1.1 exchange per request over plain `http://` or `https://`, with
 from `tlsCaFile`, populated from the signal's `certificate` — `OTEL_EXPORTER_OTLP_CERTIFICATE`
 or its per-signal variable). The signal timeout maps to the adapter exchange deadline
 (`timeoutMs = 0` disables it), and adapter failures are reported as structured `ExportError`
-values with `operation = "transport"` and `status = none`. `Options.transport` and this
-constructor parameter remain the injectable seam. Construction returns
+values with `operation = "transport"` and `status = none`. This constructor parameter remains
+the injectable seam. Construction returns
 `Except ExportError Exporter` and refuses explicitly with `operation = "configure"` when the
 signal is disabled, has no endpoint, or does not use a supported protocol (`http/json` or
 `http/protobuf`). A refusal's `message` names the signal and the reason (disabled signal,

@@ -11,23 +11,20 @@ package «leanin-otel» where
 require «leanin-otel-api» from "packages/api"
 require leanin from git "https://github.com/scidonia/leanin" @ "02b5feb520ee03e2a33eef7cb38591c84be6e70a"
 
-/-- The shared HTTP package, pinned to the `v0.34.3` release tag. -/
-require http from git "https://github.com/scidonia/sc-http-lean.git" @ "v0.34.3"
-
-/-- The `Std.Async` HTTP/1.1 and TLS transport adapter, a subpackage of `sc-http-lean`. -/
-require «transport-std» from git "https://github.com/scidonia/sc-http-lean.git" @ "v0.34.3" / "packages/transport-std"
-
 @[default_target]
 lean_lib Otel.Install where
   globs := #[
     .one `Otel.Config,
-    .andSubmodules `Otel.Export,
+    .one `Otel.Export,
+    .one `Otel.Export.Backend,
+    .one `Otel.Export.Console,
+    .one `Otel.Export.File,
+    .one `Otel.Export.Flat,
     .one `Otel.Install,
     .one `Otel.Json,
     .one `Otel.Log.Provider,
     .one `Otel.Metrics.Provider,
     .one `Otel.Otlp,
-    .one `Otel.Otlp.Protobuf,
     .one `Otel.Resource,
     .one `Otel.Testing,
     .one `Otel.Tracer.Provider

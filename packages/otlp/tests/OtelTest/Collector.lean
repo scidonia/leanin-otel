@@ -1,6 +1,8 @@
 import OtelTest.Foundation
 import Otel
 import Otel.Install
+import Otel.Export.Transport
+import Otel.Export.OtlpHttpBackend
 import Otel.Testing
 import Std.Async.TCP
 import Std.Net.Addr
@@ -245,6 +247,7 @@ private def checkCol1 (h : Harness) : IO Unit := do
     let manualClock ← Otel.Testing.ManualClock.new 1700000000000000000 0
     let opts : Options :=
       { clock := manualClock.clock
+        otlpBackends := [Otel.Export.OtlpHttpBackend.backend]
         errorReporter := fun failure => failures.modify (· ++ [failure])
         newTraceId := pure fixedTraceId
         newSpanId := pure fixedSpanId

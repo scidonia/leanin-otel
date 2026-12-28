@@ -18,6 +18,7 @@ EXPECTED_DIRECT = {
     "«leanin-grpc»": ("v0.2.1", "9e0ff3af072a168b3a8003281e93884e581eb06c"),
     "http": ("v0.34.3", "e51a749c06958cfa45f1b640d670bad9dcec1b6e"),
     "«transport-leanin»": ("v0.34.3", "e51a749c06958cfa45f1b640d670bad9dcec1b6e"),
+    "«transport-std»": ("v0.34.3", "e51a749c06958cfa45f1b640d670bad9dcec1b6e"),
     "leanin": ("v0.36.0", "02b5feb520ee03e2a33eef7cb38591c84be6e70a"),
     "sc_tls": ("v0.9.0", "d6496a88f9a08288b9fb418a40144095175deb86"),
     "protobuf": ("v0.4.0", "406da521c0ebb47207be28e3d9ef738de95a4dd3"),
@@ -25,11 +26,11 @@ EXPECTED_DIRECT = {
 
 EXPECTED_INHERITED_BINARY_REV = "c1adb7380ea3a538cd800bc5974a1fa05d8b488e"
 
-EXPECTED_INHERITED_TRANSPORT_STD = {
+EXPECTED_DIRECT_TRANSPORT_STD = {
     "type": "git",
     "url": "https://github.com/scidonia/sc-http-lean.git",
     "subDir": "packages/transport-std",
-    "inherited": True,
+    "inherited": False,
     "inputRev": "v0.34.3",
     "rev": "e51a749c06958cfa45f1b640d670bad9dcec1b6e",
 }
@@ -42,7 +43,7 @@ EXPECTED_README = {
         "v0.34.3",
         "e51a749c06958cfa45f1b640d670bad9dcec1b6e",
     ),
-    "transport-std (subpackage of sc-http-lean, via root leanin-otel)": (
+    "transport-std (subpackage of sc-http-lean)": (
         "«transport-std»",
         "v0.34.3",
         "e51a749c06958cfa45f1b640d670bad9dcec1b6e",
@@ -172,12 +173,12 @@ def check_manifest():
 
     transport_std = by_name.get("«transport-std»")
     if transport_std is None:
-        fail("manifest inherited «transport-std» entry missing")
+        fail("manifest «transport-std» entry missing")
     else:
-        for field, value in EXPECTED_INHERITED_TRANSPORT_STD.items():
+        for field, value in EXPECTED_DIRECT_TRANSPORT_STD.items():
             if transport_std.get(field) != value:
                 fail(
-                    "manifest inherited «transport-std» %s: expected %r, got %r"
+                    "manifest «transport-std» %s: expected %r, got %r"
                     % (field, value, transport_std.get(field))
                 )
 

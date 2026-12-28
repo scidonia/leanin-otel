@@ -271,6 +271,63 @@ private def checkRootSdkFiles (h : Harness) (root : System.FilePath) : IO Unit :
     | some content =>
         check h s!"AS9 root SDK module {rel} exists and is nonempty" (content.length > 0)
 
+private def checkRootLayout (h : Harness) (root : System.FilePath) : IO Unit := do
+  let movedOut := [
+    ("Otel/Otlp/Protobuf.lean", root / "Otel" / "Otlp" / "Protobuf.lean"),
+    ("Otel/Export/Http.lean", root / "Otel" / "Export" / "Http.lean"),
+    ("Otel/Export/Http/Types.lean", root / "Otel" / "Export" / "Http" / "Types.lean"),
+    ("Otel/Export/Http/TransportStd.lean",
+      root / "Otel" / "Export" / "Http" / "TransportStd.lean"),
+    ("Otel/Export/Transport.lean", root / "Otel" / "Export" / "Transport.lean"),
+    ("Otel/Export/OtlpHttp.lean", root / "Otel" / "Export" / "OtlpHttp.lean"),
+    ("Otel/Export/OtlpHttpBackend.lean",
+      root / "Otel" / "Export" / "OtlpHttpBackend.lean")
+  ]
+  for (rel, path) in movedOut do
+    check h s!"AS13 moved root module {rel} is absent" (!(← path.pathExists))
+  let movedIn := [
+    "packages/otlp/Otel/Otlp/Protobuf.lean",
+    "packages/otlp/Otel/Otlp/Backends.lean",
+    "packages/otlp/Otel/Export/Http.lean",
+    "packages/otlp/Otel/Export/Http/Types.lean",
+    "packages/otlp/Otel/Export/Http/TransportStd.lean",
+    "packages/otlp/Otel/Export/Transport.lean",
+    "packages/otlp/Otel/Export/OtlpHttp.lean",
+    "packages/otlp/Otel/Export/OtlpHttpBackend.lean",
+    "packages/otlp/Otel/Grpc/Endpoint.lean",
+    "packages/otlp/Otel/Grpc/Client.lean",
+    "packages/otlp/Otel/Grpc/Exporter.lean",
+    "packages/otlp/Otel/Grpc/Backend.lean"
+  ]
+  for rel in movedIn do
+    let path := root / rel
+    match ← readIfPresent? path with
+    | none => check h s!"AS13 moved package module {rel} exists" false "missing file"
+    | some content =>
+        check h s!"AS13 moved package module {rel} exists and is nonempty"
+          (content.length > 0)
+  match ← readIfPresent? (root / "lakefile.lean") with
+  | none => check h "AS13 root lakefile.lean readable" false "missing file"
+  | some content =>
+      check h "AS13 root lakefile omits HTTP/transport requirements and moved globs"
+        (!(content.contains "require http") &&
+          !(content.contains "transport-std") &&
+          !(content.contains "Otel.Otlp.Protobuf") &&
+          !(content.contains "andSubmodules `Otel.Export"))
+        "root lakefile still names removed dependencies or globs"
+      check h "AS13 root lakefile keeps Otel.Otlp JSON module"
+        (content.contains ".one `Otel.Otlp")
+  match ← readIfPresent? (root / "Otel" / "Otlp.lean") with
+  | none => check h "AS13 root Otel/Otlp.lean readable" false "missing file"
+  | some content =>
+      check h "AS13 root Otel/Otlp.lean omits Protobuf import"
+        (!(content.contains "Otel.Otlp.Protobuf"))
+  match ← readIfPresent? (root / "test" / "lakefile.toml") with
+  | none => check h "AS13 test lakefile.toml readable" false "missing file"
+  | some content =>
+      check h "AS13 test lakefile.toml omits OpenSSL link args"
+        (!(content.contains "-lssl") && !(content.contains "-lcrypto"))
+
 private def checkRootProviders (h : Harness) : IO Unit := do
   let inertTracer : Otel.Tracer := Otel.TracerProvider.inert.tracer
   check h "AS10 TracerProvider.inert.tracer is marked inert" inertTracer.isInert
@@ -352,6 +409,7 @@ def checkApiSurface (h : Harness) : IO Unit := do
   checkInertHandles h
   checkLeanInSurface h
   checkRootSdkFiles h root
+  checkRootLayout h root
   checkRootProviders h
   checkImportControl h root
 
