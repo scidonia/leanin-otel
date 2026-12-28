@@ -102,6 +102,9 @@ structure Options where
   scopeVersion : String := "0.1.0"
   warn : String → IO Unit := fun message =>
     IO.eprintln s!"otel install warning: {message}"
+  stdoutWrite : String → IO Unit := IO.print
+  stderrWrite : String → IO Unit := IO.eprint
+  extraLogSinks : List LogSink := []
 
 /-- Installed telemetry bundle and its lifecycle operations. -/
 structure Telemetry where
@@ -122,13 +125,13 @@ private def setSignalEnabled (config : Config) (signal : Signal) (enabled : Bool
   | .logs => { config with logs := { config.logs with enabled := enabled } }
   | .metrics => { config with metrics := { config.metrics with enabled := enabled } }
 
-private def buildExporters {α : Type} (signal : Signal) (config : Config)
+private def buildExporterEntries {α : Type} (signal : Signal) (config : Config)
     (signalConfig : SignalConfig) (options : Options)
     (otlp : Config → Except ExportError (Exporter α))
     (console : Config → (String → IO Unit) → Exporter α)
     (file : Config → Except ExportError (Exporter α)) :
-    IO (List (Exporter α) × List InstallWarning) := do
-  let mut built : List (Exporter α) := []
+    IO (List (ExporterKind × Exporter α) × List InstallWarning) := do
+  let mut built : List (ExporterKind × Exporter α) := []
   let mut warnings : List InstallWarning := []
   for kind in signalConfig.exporters do
     match kind with
@@ -140,18 +143,179 @@ private def buildExporters {α : Type} (signal : Signal) (config : Config)
         | .httpJson =>
             let effective := setSignalEnabled config signal true
             match otlp effective with
-            | .ok exporter => built := built ++ [exporter]
+            | .ok exporter => built := built ++ [(kind, exporter)]
             | .error error => warnings := warnings ++ [.exporterRefused signal error]
     | .console =>
-        built := built ++ [console config options.consoleWrite]
+        built := built ++ [(kind, console config options.consoleWrite)]
     | .flat =>
         let flatConfig := { config with console := { config.console with format := .flat } }
-        built := built ++ [console flatConfig options.consoleWrite]
+        built := built ++ [(kind, console flatConfig options.consoleWrite)]
     | .file =>
         match file config with
-        | .ok exporter => built := built ++ [exporter]
+        | .ok exporter => built := built ++ [(kind, exporter)]
         | .error error => warnings := warnings ++ [.exporterRefused signal error]
   pure (built, warnings)
+
+private def buildExporters {α : Type} (signal : Signal) (config : Config)
+    (signalConfig : SignalConfig) (options : Options)
+    (otlp : Config → Except ExportError (Exporter α))
+    (console : Config → (String → IO Unit) → Exporter α)
+    (file : Config → Except ExportError (Exporter α)) :
+    IO (List (Exporter α) × List InstallWarning) := do
+  let (entries, warnings) ← buildExporterEntries signal config signalConfig options
+    otlp console file
+  pure (entries.map (fun entry => entry.2), warnings)
+
+private def sinkFailureReporter (options : Options) : SinkFailureReporter :=
+  fun failure =>
+    options.errorReporter
+      { signal := .logs
+        error :=
+          { operation := failure.error.operation
+            message := failure.error.message
+            details := failure.error.details
+            status := failure.error.status } }
+
+private def adaptLogWriter (exporter : LogExporter) :
+    List LogRecord → IO (Except SinkError Unit) := fun batch => do
+  let result : Except ExportError Unit ←
+    try
+      exporter.export batch
+    catch e =>
+      pure (Except.error (ExportError.ofException "export" e))
+  match result with
+  | Except.ok () => pure (Except.ok ())
+  | Except.error error =>
+      pure (Except.error
+        { operation := error.operation
+          message := error.message
+          details := error.details
+          status := error.status })
+
+private def batchDeliveryFor (config : Config) : SinkDelivery :=
+  .async (capacity := config.batch.maxQueueSize)
+    (batchSize := config.batch.maxExportBatchSize)
+    (batchDelayMillis := config.batch.scheduleDelayMs)
+
+private def envSinkBaseName : ExporterKind → String
+  | .console => "env-console"
+  | .flat => "env-flat"
+  | .file => "env-file"
+  | .otlp => "env-otlp"
+  | .none => "env"
+
+private def allocateSinkName (used : List String) (base : String) :
+    String × List String :=
+  if !used.contains base then
+    (base, used ++ [base])
+  else
+    let rec pick (n : Nat) (fuel : Nat) : String :=
+      match fuel with
+      | 0 => s!"{base}#{n}"
+      | fuel' + 1 =>
+          let candidate := s!"{base}#{n}"
+          if used.contains candidate then pick (n + 1) fuel' else candidate
+    let name := pick 2 (used.length + 1)
+    (name, used ++ [name])
+
+private def buildEnvLogSinks (config : Config) (options : Options) (used : List String) :
+    IO (List LogSink × List InstallWarning × List String) := do
+  let (entries, warnings) ← buildExporterEntries Signal.logs config config.logs options
+    (fun (c : Config) => Otel.Export.OtlpHttp.logsExporter c options.transport)
+    (fun (c : Config) (write : String → IO Unit) =>
+      Otel.Export.Console.logsExporter c write)
+    Otel.Export.File.logsExporter
+  let mut sinks : List LogSink := []
+  let mut usedNames := used
+  for (kind, exporter) in entries do
+    let (name, nextUsed) := allocateSinkName usedNames (envSinkBaseName kind)
+    usedNames := nextUsed
+    let sink ← LogSink.create name (minSeverityNumber := 0) (enabled := true)
+      (delivery := batchDeliveryFor config)
+      (write := adaptLogWriter exporter)
+      (reporter := sinkFailureReporter options)
+      (clock := options.clock)
+    sinks := sinks ++ [sink]
+  pure (sinks, warnings, usedNames)
+
+private def configSinkFormat (entry : LogSinkConfig) : ConsoleFormat :=
+  match entry.format with
+  | some format => format
+  | none =>
+      match entry.kind with
+      | .stdout => .pretty
+      | .stderr => .pretty
+      | .file => .flat
+      | .otlp => .otlp
+
+private def configSinkBaseName : LogSinkKind → String
+  | .stdout => "stdout"
+  | .stderr => "stderr"
+  | .file => "file"
+  | .otlp => "otlp"
+
+private def effectiveFileConfig (config : Config) (entry : LogSinkConfig) : FileConfig :=
+  if entry.file.path.isEmpty then config.file else entry.file
+
+private def effectiveOtlpSignal (config : Config) (entry : LogSinkConfig) : SignalConfig :=
+  match entry.otlp.endpoint with
+  | none => { config.logs with enabled := true }
+  | some endpoint =>
+      if endpoint.isEmpty then { config.logs with enabled := true }
+      else { entry.otlp with enabled := true }
+
+private def buildProgrammaticLogSink (config : Config) (options : Options)
+    (entry : LogSinkConfig) (name : String) :
+    IO (Option LogSink × List InstallWarning) := do
+  if !entry.enabled then
+    pure (some (LogSink.disabled name entry.minSeverity.number), [])
+  else
+    let format := configSinkFormat entry
+    let minSeverity := entry.minSeverity.number
+    let reporter := sinkFailureReporter options
+    match entry.kind with
+    | .stdout =>
+        let sinkConfig := { config with console := { config.console with format := format } }
+        match ← Otel.Log.stdoutSink sinkConfig (minSeverityNumber := minSeverity)
+            (enabled := true) (delivery := entry.delivery)
+            (write := options.stdoutWrite) (reporter := reporter)
+            (clock := options.clock) with
+        | .ok sink => pure (some sink, [])
+        | .error error => pure (none, [.exporterRefused .logs error])
+    | .stderr =>
+        let sinkConfig := { config with console := { config.console with format := format } }
+        match ← Otel.Log.stderrSink sinkConfig (minSeverityNumber := minSeverity)
+            (enabled := true) (delivery := entry.delivery)
+            (write := options.stderrWrite) (reporter := reporter)
+            (clock := options.clock) with
+        | .ok sink => pure (some sink, [])
+        | .error error => pure (none, [.exporterRefused .logs error])
+    | .file =>
+        let sinkConfig :=
+          { config with
+            console := { config.console with format := format }
+            file := effectiveFileConfig config entry }
+        match ← Otel.Log.fileSink sinkConfig (minSeverityNumber := minSeverity)
+            (enabled := true) (delivery := entry.delivery)
+            (reporter := reporter) (clock := options.clock) with
+        | .ok sink => pure (some sink, [])
+        | .error error => pure (none, [.exporterRefused .logs error])
+    | .otlp =>
+        let signal := effectiveOtlpSignal config entry
+        match signal.protocol with
+        | .unsupported protocol =>
+            pure (none, [.unsupportedProtocol .logs protocol])
+        | .httpJson =>
+            let sinkConfig :=
+              { config with
+                console := { config.console with format := format }
+                logs := signal }
+            match ← Otel.Log.otlpSink sinkConfig (minSeverityNumber := minSeverity)
+                (enabled := true) (delivery := entry.delivery)
+                (transport := options.transport) (reporter := reporter)
+                (clock := options.clock) with
+            | .ok sink => pure (some sink, [])
+            | .error error => pure (none, [.exporterRefused .logs error])
 
 private def combineExporters {α : Type} (exporters : List (Exporter α)) : Exporter α :=
   { name := joinWith "+" (exporters.map (fun exporter => exporter.name))
@@ -184,6 +348,7 @@ private def installCore (config : Config) (resource : Resource)
 
   let mut tracesQueue : Option (ExportQueue SpanData) := none
   let mut logsQueue : Option (ExportQueue LogRecord) := none
+  let mut logSinks : List LogSink := []
   let mut metricsQueue : Option (ExportQueue MetricData) := none
 
   if config.sdkDisabled then
@@ -206,22 +371,46 @@ private def installCore (config : Config) (resource : Resource)
         tracesQueue := some queue
         activeSignals := activeSignals ++ [Signal.traces]
 
-    if config.logs.exporters.isEmpty then
-      inertSignals := inertSignals ++ [Signal.logs]
-    else
-      let (built, warnings) ← buildExporters Signal.logs config config.logs options
-        (fun (c : Config) => Otel.Export.OtlpHttp.logsExporter c options.transport)
-        (fun (c : Config) (write : String → IO Unit) =>
-          Otel.Export.Console.logsExporter c write)
-        Otel.Export.File.logsExporter
-      installWarnings := installWarnings ++ warnings
-      if built.isEmpty then
+    let multiSinkLogs := !config.logSinks.isEmpty || !options.extraLogSinks.isEmpty
+    if !multiSinkLogs then
+      if config.logs.exporters.isEmpty then
         inertSignals := inertSignals ++ [Signal.logs]
       else
-        let queue ← ExportQueue.create Signal.logs (combineExporters built)
-          (queueConfigFor config) options.errorReporter options.clock
-        logsQueue := some queue
+        let (built, warnings) ← buildExporters Signal.logs config config.logs options
+          (fun (c : Config) => Otel.Export.OtlpHttp.logsExporter c options.transport)
+          (fun (c : Config) (write : String → IO Unit) =>
+            Otel.Export.Console.logsExporter c write)
+          Otel.Export.File.logsExporter
+        installWarnings := installWarnings ++ warnings
+        if built.isEmpty then
+          inertSignals := inertSignals ++ [Signal.logs]
+        else
+          let queue ← ExportQueue.create Signal.logs (combineExporters built)
+            (queueConfigFor config) options.errorReporter options.clock
+          logsQueue := some queue
+          activeSignals := activeSignals ++ [Signal.logs]
+    else
+      let (envSinks, envWarnings, usedAfterEnv) ← buildEnvLogSinks config options []
+      installWarnings := installWarnings ++ envWarnings
+      let mut sinks : List LogSink := envSinks
+      let mut usedNames := usedAfterEnv
+      let mut configWarnings : List InstallWarning := []
+      for entry in config.logSinks do
+        let (name, nextUsed) := allocateSinkName usedNames (configSinkBaseName entry.kind)
+        usedNames := nextUsed
+        let (built?, warnings) ← buildProgrammaticLogSink config options entry name
+        configWarnings := configWarnings ++ warnings
+        match built? with
+        | some sink => sinks := sinks ++ [sink]
+        | none => pure ()
+      installWarnings := installWarnings ++ configWarnings
+      for sink in options.extraLogSinks do
+        sinks := sinks ++ [sink]
+      logSinks := sinks
+      if sinks.any (fun sink => sink.enabled) then
         activeSignals := activeSignals ++ [Signal.logs]
+      else
+        inertSignals := inertSignals ++ [Signal.logs]
 
     if config.metrics.exporters.isEmpty then
       inertSignals := inertSignals ++ [Signal.metrics]
@@ -259,9 +448,12 @@ private def installCore (config : Config) (resource : Resource)
     | none => TracerProvider.inert
 
   let logger : Logger :=
-    match logsQueue with
-    | some queue => (LoggerProvider.new resource queue options.clock).logger scope
-    | none => Logger.noop scope
+    if !logSinks.isEmpty then
+      (LoggerProvider.withSinks resource logSinks options.clock).logger scope
+    else
+      match logsQueue with
+      | some queue => (LoggerProvider.new resource queue options.clock).logger scope
+      | none => Logger.noop scope
 
   let meterProvider : MeterProvider ←
     match metricsQueue with
@@ -286,7 +478,8 @@ private def installCore (config : Config) (resource : Resource)
     match tracesQueue with
     | some queue => queue.flush
     | none => pure ()
-    match logsQueue with
+    Logger.flush logger
+    match metricsQueue with
     | some queue => queue.flush
     | none => pure ()
 
@@ -295,18 +488,14 @@ private def installCore (config : Config) (resource : Resource)
     match tracesQueue with
     | some queue => queue.flush
     | none => pure ()
-    match logsQueue with
-    | some queue => queue.flush
-    | none => pure ()
+    Logger.flush logger
     match metricsQueue with
     | some queue => queue.flush
     | none => pure ()
     match tracesQueue with
     | some queue => queue.shutdown
     | none => pure ()
-    match logsQueue with
-    | some queue => queue.shutdown
-    | none => pure ()
+    Logger.shutdown logger
     match metricsQueue with
     | some queue => queue.shutdown
     | none => pure ()
