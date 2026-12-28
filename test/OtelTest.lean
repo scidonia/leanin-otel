@@ -19,6 +19,7 @@ import OtelTest.E2E
 import OtelTest.ApiPackage
 import OtelTest.ApiSurface
 import OtelTest.Dependency
+import OtelTest.Observer
 
 open OtelTest
 
@@ -44,5 +45,6 @@ def main : IO UInt32 :=
     ("e2e", checkE2E),
     ("apiPackage", checkApiPackage),
     ("apiSurface", checkApiSurface),
-    ("dependency", checkDependency)
+    ("dependency", checkDependency),
+    ("observer", checkObserver)
   ]

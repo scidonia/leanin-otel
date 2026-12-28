@@ -10,6 +10,9 @@ metrics for LeanIn programs, and the third is an optional gRPC client package:
     `Otel.Log`, `Otel.Metrics`), the telemetry handle bundle (`Otel.Telemetry`), the
     process-global slot and dynamic handles (`Otel.Global`), plus the bounded queue handle
     shape and statistics (`Otel.Queue`);
+  - a protocol-adapter observer handle (`Otel.Observer`) with an inert default, client/server
+    span lifecycle, validated low-cardinality route templates, structured HTTP metric updates,
+    error/slow request logging, enabled/sampled gating and W3C propagation helpers;
   - LeanIn ambient-context integration (`Otel.LeanIn`): span combinators, W3C header
     propagation helpers, pinned combinators and a service handler wrapper.
 - the root `leanin-otel` package provides the SDK and depends on `leanin-otel-api`:
@@ -30,7 +33,8 @@ metrics for LeanIn programs, and the third is an optional gRPC client package:
 
 The API package's root module `Otel` publicly imports only API modules (`Otel.Value`,
 `Otel.TraceContext`, `Otel.Clock`, `Otel.Data`, `Otel.Conventions`, `Otel.Global`,
-`Otel.Telemetry`, `Otel.Span`, `Otel.Tracer`, `Otel.Log`, `Otel.Metrics` and `Otel.LeanIn`);
+`Otel.Telemetry`, `Otel.Span`, `Otel.Tracer`, `Otel.Log`, `Otel.Metrics`, `Otel.Observer` and
+`Otel.LeanIn`);
 it does not import `Otel.Install`,
 `Otel.Config`, `Otel.Resource`, `Otel.Json`, `Otel.Otlp`, `Otel.Export`, `Otel.Testing` or
 exporter modules. The root package does not declare a module `Otel`; SDK consumers import the
@@ -580,6 +584,87 @@ Inert path: all combinators check `tracer.isInert`. With an inert tracer (`Trace
 unchanged. The `activeSpanContext` helper still reads the ambient local; no provider service
 is touched.
 
+## Protocol-adapter observer (`Otel.Observer`)
+
+`Otel.Observer` is the API-package handle for protocol adapters such as HTTP servers and
+clients. `Observer.inert` is the inert default: `enabled = false`, `gate` returns `.disabled`,
+every span start returns `ObserverSpan.inert` (invalid context, `isRecording = false`, no-op
+end) and metric/log operations are no-ops. `Observer.withTelemetry (telemetry)
+(options := {})` constructs an active observer; `Observer.Options` has `enabled := true`,
+`slowThresholdMs := 1000` and `clock := Clock.system`. With `enabled := false`,
+`withTelemetry` creates no instruments and returns an inert observer.
+
+Span lifecycle: `Observer.startServerSpan` and `Observer.startClientSpan` accept typed
+`ServerStart`/`ClientStart` records and return an `ObserverSpan` with public `context`,
+`isRecording` and an idempotent `endSpan` closure; `Observer.endSpan` delegates to that
+closure. Server spans use kind `.server`, name `"<METHOD> <template>"` when given a validated
+route template and `"HTTP <METHOD>"` otherwise, and attach `http.route` only for a validated
+template. Client spans use kind `.client` and name `"HTTP <METHOD>"`. For a recording span the
+start and end closures read the injected monotonic clock once each, record status (`.error`
+for `error?` or a status code of at least 500, `.ok` for other status codes, and unset when
+neither is supplied), record metrics and emit logs; repeated end calls read no clock and emit
+no span, metric or log work. A span the provider returns as non-recording yields a
+non-recording handle with a no-op end closure.
+
+Route templates: `Observer.RouteTemplate` is a proof-bearing validated value with readable
+`RouteTemplate.value` and smart constructor `RouteTemplate.parse?`. Validation accepts a
+path beginning `/` with at least one segment, at most 256 bytes, whose segments are `{name}`
+placeholders, `*` wildcards or non-identifying literal ASCII segments, and refuses raw paths,
+UUID-form or all-digit segments, query and fragment characters, percent escapes, whitespace
+and other reserved characters, including repeated slashes. A refused path is passed to
+`startServerSpan` as `none`, so no raw path is recorded.
+
+Gating and zero work: `Observer.gate (observer) (parent? := none)` returns `.disabled` when
+disabled, `.unsampled` when a valid parent context is not sampled and `.recording` otherwise.
+Adapters check the gate before formatting request data. Disabled and unsampled paths perform
+no formatting, clock read, tracer start, log queue offer or metric atomic operation, and
+`Observer.recordMetric` and `Observer.log` return before any work when disabled;
+`Observer.log` also returns early for a valid unsampled span context. Ending or logging on a
+non-recording span performs no observer work either.
+
+Metrics: `Observer.MetricUpdate` carries structured updates — `requestCount`,
+`requestDuration` (with `durationMs`) and `activeRequests` (with a delta), each with
+`Direction.server` or `Direction.client`. Enabled construction creates
+`http.server.request.count`/`http.client.request.count` counters,
+`http.server.request.duration`/`http.client.request.duration` histograms in milliseconds and
+`http.server.active_requests`/`http.client.active_requests` up-down counters, binding
+`http.request.method`, optional `http.route` and optional `http.response.status_code`. Ending
+a recording span issues the request count and duration updates automatically.
+
+Logging: ending a recording span emits a `.error` log with body `"request failed"` when the
+end record carries `error?` or a status code of at least 500, and a `.warn` log with body
+`"request slow"` when the duration reaches `slowThresholdMs`; when both apply, the error log is
+emitted first. Both logs carry the span context, method, optional route, optional status code
+and `duration_ms`, plus `error.message` for an explicit error. Normal fast requests emit no
+request log.
+
+W3C helpers: `Observer.extractSpanContext` and `Observer.injectSpanContext` delegate to the
+existing `Otel.LeanIn` propagation helpers, so extraction, validation and injection follow the
+same rules as the rest of the API package.
+
+### sc-http-lean adapter wiring
+
+Actual wiring for the sc-http-lean `transport-leanin` and `http-server-leanin` adapters lives
+in the sc-http-lean repository, not here. It waits on LeanIn `Pinned.local`/`withLocal`
+(`scidonia/leanin#334`), which is absent from the pinned LeanIn revision
+`919801f4aae2acb81992d727fce05d5dc84fe33e`; the `leanin-otel-api` package does not require
+it and no LeanIn `Pinned.local`/`withLocal` support or per-route accessor is implemented here.
+
+### No-telemetry build contract
+
+The strict zero-impact no-telemetry guarantee is defined for the adapter repository, which
+provides a separate Lake target named `no-telemetry` that compiles the adapter with observer
+wiring excluded at build time. No `no-telemetry` target is added to this repository. The
+contract is verified in the adapter repository by:
+
+- `lake build no-telemetry` succeeds;
+- an import/source audit of the `no-telemetry` target's source closure shows zero `Otel` or
+  `Otel.Observer` imports and zero references to the observer;
+- the runtime disabled/inert contract (`Observer.inert` and `Observer.withTelemetry` with
+  `enabled := false` perform no formatting, clock read, queue offer or metric atomic
+  operation) remains pinned by the observer conformance suite in
+  `test/OtelTest/Observer.lean`.
+
 ## Metrics, logging, resource and scope details
 
 ### Metrics
@@ -682,7 +767,7 @@ package and a pinned LeanIn requirement. The test manifest also contains the inh
 `leanin-otel-api` path package. The test executable root is `OtelTest`, which registers suites
 in `test/OtelTest.lean`: `foundation`, `conventions`, `export`, `testing`, `otlp`, `config`,
 `resource`, `log`, `trace`, `metrics`, `otlphttp`, `console`, `file`, `leanin`, `install`,
-`global`, `collector`, `e2e`, `apiPackage`, `apiSurface` and `dependency`.
+`global`, `collector`, `e2e`, `apiPackage`, `apiSurface`, `dependency` and `observer`.
 
 - `test/OtelTest/Foundation.lean` audits the root, test and API manifests (pinned LeanIn,
   inherited `leanin-core`) and production import rules across both packages.
@@ -695,6 +780,11 @@ in `test/OtelTest.lean`: `foundation`, `conventions`, `export`, `testing`, `otlp
   W3C `SpanContext` formatting, parsing and round-trips, inert `Span`/`Tracer`/`Logger`/`Meter`
   handles, `Otel.LeanIn` context conversion and header round-trips, root SDK module presence,
   root provider inert behavior, `ExportQueue.create` and `Otel.Install` behavior.
+- `test/OtelTest/Observer.lean` drives a fake protocol adapter through the public
+  `Otel.Observer` contract with counting tracer, logger, queue, meter and clock probes: inert
+  and disabled zero work, client/server span lifecycle, W3C extraction/injection,
+  route-template refusal of raw paths with fallback naming, structured metric updates,
+  error/slow logging and enabled/sampled gating.
 - `test/OtelTest/Dependency.lean` checks the API-only consumer fixture under
   `test/api-consumer/`: its `lakefile.toml` declares one `leanin-otel-api` path requirement
   (`../../packages/api`), `warningAsError`, `precompileImports` and `packagesDir`;
