@@ -23,9 +23,10 @@ Loopback smoke check for the optional `leanin-otel-grpc` package's OTLP/gRPC exp
 The executable starts the stdlib-only Go OTLP loopback peer under `tests/otlp-peer` per row, checks
 configuration parsing and refusals (`CONFIG1`), one shared-channel export of traces, logs and
 metrics over two batches each (`EXPORT1`), non-OK status mapping (`ERROR1`), deadline mapping
-(`DEADLINE1`), cancellation mapping (`CANCEL1`), and zero-byte/empty/missing-message responses
-(`EMPTY1`), then prints `PASS <id>` or `FAIL <id>: <detail>` and exits nonzero when a row fails.
-All traffic stays on `127.0.0.1`.
+(`DEADLINE1`), cancellation mapping (`CANCEL1`), zero-byte/empty/missing-message responses
+(`EMPTY1`), and TLS export with CA verification and configure refusal (`TLS1`), then prints
+`PASS <id>` or `FAIL <id>: <detail>` and exits nonzero when a row fails. All traffic stays on
+`127.0.0.1`.
 -/
 
 namespace OtlpGrpcSmoke

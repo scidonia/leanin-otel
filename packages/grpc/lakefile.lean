@@ -2,9 +2,10 @@ import Lake
 open Lake DSL
 
 /-!
-The optional `leanin-otel-grpc` package: a gRPC client on LeanIn pinned to the published
-`leanin-grpc` `v0.2.0` release and its released dependency tags. It is standalone and is not
-required by the root `leanin-otel` package or `packages/api`.
+The optional `leanin-otel-grpc` package: OTLP/gRPC exporters for traces, logs and metrics for
+LeanIn pinned to the published `leanin-grpc` `v0.2.0` release and its released dependency tags.
+It requires the root `leanin-otel` package by path for `Otel.Otlp.Protobuf` and `Otel.Export`,
+and is not required by the root `leanin-otel` package or `packages/api`.
 -/
 
 package «leanin-otel-grpc» where
