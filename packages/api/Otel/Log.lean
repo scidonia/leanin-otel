@@ -4,7 +4,7 @@ public import Otel.Value
 public import Otel.Data
 public import Otel.Clock
 public import Otel.TraceContext
-public import Otel.Export
+public import Otel.Queue
 
 public section
 
@@ -87,32 +87,6 @@ structure Logger where
   resource : Resource
   clock : Clock
   queue : Option (ExportQueue LogRecord)
-
-/-- A logger provider holding the resource, clock and export queue shared by its loggers. -/
-structure LoggerProvider where
-  resource : Resource
-  clock : Clock
-  queue : Option (ExportQueue LogRecord)
-
-namespace LoggerProvider
-
-/-- Create a provider that enqueues log records onto the given export queue. -/
-def new (resource : Resource) (queue : ExportQueue LogRecord)
-    (clock : Clock := Clock.system) : LoggerProvider :=
-  { resource := resource, clock := clock, queue := some queue }
-
-/-- Create an inert provider with no export queue and a fixed clock. -/
-def noop (resource : Resource := {}) : LoggerProvider :=
-  { resource := resource, clock := Clock.fixed 0, queue := none }
-
-/-- Bound a logger to the provider's resource, clock and export queue under the given scope. -/
-def logger (provider : LoggerProvider) (scope : Scope := {}) : Logger :=
-  { scope := scope
-    resource := provider.resource
-    clock := provider.clock
-    queue := provider.queue }
-
-end LoggerProvider
 
 namespace Logger
 

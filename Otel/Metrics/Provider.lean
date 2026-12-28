@@ -1,13 +1,13 @@
 module
 
+public import Otel.Metrics
 public import Otel.Value
 public import Otel.Data
 public import Otel.Clock
-public import Otel.Export
 import Std.Sync
 
 /-!
-Synchronous metric instruments and a meter provider.
+Synchronous metric aggregation and a meter provider.
 
 Instruments group measurements by attributes independent of attribute order. Counters and
 up-down counters aggregate sums, gauges retain the last value observed since the previous
@@ -18,80 +18,6 @@ queue without blocking the recorder.
 public section
 
 namespace Otel
-
-/-- Description, unit and creation options for an instrument. -/
-structure InstrumentOptions where
-  description : String := ""
-  unit : String := ""
-  deriving Repr, BEq, Inhabited
-
-/-- Description, unit and creation options for a histogram. -/
-structure HistogramOptions where
-  description : String := ""
-  unit : String := ""
-  explicitBounds : List Float :=
-    [0, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000]
-  deriving Repr, BEq, Inhabited
-
-/-- Synchronous monotonic counter. Records non-negative increments. -/
-structure Counter where
-  record : MetricNumber → Attributes → IO Unit
-
-namespace Counter
-
-/-- Add a floating-point increment. -/
-def add (c : Counter) (value : Float) (attributes : Attributes := []) : IO Unit :=
-  c.record (.double value) attributes
-
-/-- Add an integer increment. -/
-def addInt (c : Counter) (value : Int) (attributes : Attributes := []) : IO Unit :=
-  c.record (.int value) attributes
-
-end Counter
-
-/-- Synchronous up-down counter. Records positive and negative increments; monotonic=false. -/
-structure UpDownCounter where
-  record : MetricNumber → Attributes → IO Unit
-
-namespace UpDownCounter
-
-/-- Add a floating-point increment. -/
-def add (c : UpDownCounter) (value : Float) (attributes : Attributes := []) : IO Unit :=
-  c.record (.double value) attributes
-
-/-- Add an integer increment. -/
-def addInt (c : UpDownCounter) (value : Int) (attributes : Attributes := []) : IO Unit :=
-  c.record (.int value) attributes
-
-end UpDownCounter
-
-/-- Synchronous gauge. Records a last-value observation. -/
-structure Gauge where
-  record : MetricNumber → Attributes → IO Unit
-
-namespace Gauge
-
-/-- Record a floating-point observation. -/
-def recordFloat (g : Gauge) (value : Float) (attributes : Attributes := []) : IO Unit :=
-  g.record (.double value) attributes
-
-/-- Record an integer observation. -/
-def recordInt (g : Gauge) (value : Int) (attributes : Attributes := []) : IO Unit :=
-  g.record (.int value) attributes
-
-end Gauge
-
-/-- Synchronous histogram with explicit bucket bounds. -/
-structure Histogram where
-  record : Float → Attributes → IO Unit
-
-/-- Instrument factory bound to one provider and scope. -/
-structure Meter where
-  scope : Scope
-  counter : String → InstrumentOptions → IO Counter
-  upDownCounter : String → InstrumentOptions → IO UpDownCounter
-  gauge : String → InstrumentOptions → IO Gauge
-  histogram : String → HistogramOptions → IO Histogram
 
 /-- Provider configuration. `queue = none` selects the inert no-op provider. -/
 structure MeterProviderConfig where
@@ -392,14 +318,6 @@ private def meterWithQueue (providerState : Std.Mutex ProviderState) (scope : Sc
     histogram := fun name options =>
       makeHistogram providerState scope resource clock temporality startUnixNano name options }
 
-private def inertMeter (scope : Scope) : Meter :=
-  {
-    scope := scope
-    counter := fun _ _ => pure { record := fun _ _ => pure () }
-    upDownCounter := fun _ _ => pure { record := fun _ _ => pure () }
-    gauge := fun _ _ => pure { record := fun _ _ => pure () }
-    histogram := fun _ _ => pure { record := fun _ _ => pure () } }
-
 private def inertProvider (scope : Scope) (resource : Resource) (clock : Clock)
     (temporality : AggregationTemporality) : MeterProvider :=
   {
@@ -407,7 +325,7 @@ private def inertProvider (scope : Scope) (resource : Resource) (clock : Clock)
     resource := resource
     clock := clock
     temporality := temporality
-    meter := inertMeter scope
+    meter := Meter.inert scope
     collect := pure ()
     flush := pure ()
     shutdown := pure () }

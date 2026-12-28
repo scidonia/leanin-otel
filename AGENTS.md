@@ -4,27 +4,53 @@
 
 - The Lean toolchain is pinned to Lean 4.35.0 and supplied by the Nix dev shell (`flake.nix`).
   Use `nix develop -c ...` for toolchain commands; do not rely on a host `lean` or `lake`.
-- The root `Otel` library is built with `warningAsError` enabled on the package.
-- The test suite is a separate Lake package in `test/` with its own manifest and toolchain file.
-  The root `lake test` driver runs `lake test` in `test/`.
+- The root package `leanin-otel` keeps the SDK providers, export queue implementation,
+  exporters, configuration and resource code, `Otel.Testing` and `Otel.Install`, and requires
+  the emission API package `leanin-otel-api` from `packages/api` plus pinned LeanIn.
+- The API package `leanin-otel-api` under `packages/api` exposes the emission API (types,
+  handles, W3C helpers, LeanIn integration and queue handle shape) and requires only pinned
+  LeanIn; it must not depend on exporters, `Otel.Install`, `sc-http-lean` or `leanin-grpc`.
+- Both package libraries (`Otel.LeanIn` in `packages/api` and `Otel.Install` at the root) are
+  built with `warningAsError` enabled on the package.
+- The test suite is a separate Lake package in `test/` with its own manifest and toolchain
+  file. The root `lake test` driver runs `lake test` in `test/`. The API-only consumer fixture
+  under `test/api-consumer/` is a separate Lake package with its own manifest and toolchain
+  file and requires only `leanin-otel-api`.
 
 ## Tests
 
 - Contract suites live under `test/OtelTest/`, including subdirectories, and are registered
   via `test/OtelTest.lean` and subdirectory aggregators such as `test/OtelTest/LeanIn.lean`.
+  The API package and split boundary are covered by `test/OtelTest/ApiPackage.lean`,
+  `test/OtelTest/ApiSurface.lean` and `test/OtelTest/Dependency.lean`.
 - Tests are deterministic: use injected clocks and random-draw sources. Suites may use loopback
   sockets and local temporary files/directories, but never contact an external network or rely
   on external filesystem state.
-- Production modules (`Otel.lean` and `Otel/*.lean`) import Lean core/Std modules and sibling
-  `Otel.*` modules only, except the LeanIn integration in `Otel/LeanIn.lean` and
-  `Otel/LeanIn/`, which may import `LeanIn.*`. No production module imports the Lean
-  compiler library, and there is no direct `leanin-core` requirement.
-- `lake-manifest.json`, `test/lake-manifest.json`, and `flake.lock` are tracked and are
-  regenerated only when dependencies change.
+- Production modules are the root `Otel/*.lean` files and the API `packages/api/Otel.lean` and
+  `packages/api/Otel/*.lean` files. API modules import Lean core/Std modules and sibling
+  `Otel.*` modules only, except the LeanIn integration in `packages/api/Otel/LeanIn.lean` and
+  `packages/api/Otel/LeanIn/`, which may import `LeanIn.*`; API modules do not import root SDK,
+  exporter, configuration, resource, JSON, OTLP, testing or installation modules. Root modules
+  may import API `Otel.*` modules and sibling root `Otel.*` modules. No production module
+  imports the Lean compiler library, and there is no direct `leanin-core` requirement.
+- `lake-manifest.json`, `test/lake-manifest.json`, `packages/api/lake-manifest.json`,
+  `test/api-consumer/lake-manifest.json` and `flake.lock` are tracked and are regenerated only
+  when dependencies change.
 
 ## Gate
 
 ```bash
 nix develop -c lake build
 nix develop -c lake test
+```
+
+Standalone builds of the API package and the API-only consumer fixture (run each from the
+repository root):
+
+```bash
+cd packages/api && nix develop ../.. -c lake build
+```
+
+```bash
+cd test/api-consumer && nix develop ../.. -c lake build
 ```

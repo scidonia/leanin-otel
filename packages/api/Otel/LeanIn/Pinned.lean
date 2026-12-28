@@ -41,7 +41,7 @@ private def recordRaise (span : Otel.Span) (excType msg : String) : IO Unit := d
   span.recordException excType msg "" []
   span.endSpan
 
-/-- Shared pinned span wrapper. The inert provider runs the body with `Span.inert` and no
+/-- Shared pinned span wrapper. An inert tracer runs the body with `Span.inert` and no
 provider service work; otherwise the span starts on the pinned route with the calling pinned
 step's propagated `Local`, the child `Local` wraps the body via `Task.Async.withLocal`, and the
 enclosing `Local` is restored. A failure result or synchronous `IO.Error` records error status
@@ -50,7 +50,7 @@ private def spanPinned {α : Type} (tracer : Otel.Tracer) (name : String)
     (makeBody : Otel.Span → LeanIn.Task.Async α)
     (kind : Otel.SpanKind := .internal) (attributes : Otel.Attributes := [])
     (parent : Option Otel.SpanContext := none) : LeanIn.Runtime.Pinned α :=
-  if tracer.provider.isInert then
+  if tracer.isInert then
     LeanIn.Runtime.Pinned.awaitTask (makeBody Otel.Span.inert)
   else
     LeanIn.Runtime.Pinned.bind
@@ -72,7 +72,7 @@ private def spanPinned {α : Type} (tracer : Otel.Tracer) (name : String)
 
 /-- Run a pinned `Task.Async` body inside a span.
 
-With an inert provider, returns `Pinned.awaitTask body` unchanged. Otherwise reads the calling
+With an inert tracer, returns `Pinned.awaitTask body` unchanged. Otherwise reads the calling
 pinned step's ambient `Local`, resolves the parent, starts the span on the pinned route, runs the
 body under the child `Local` via `Task.Async.withLocal`, ends the span on success, and records
 error status and an exception event on failure before propagating it. -/
@@ -84,9 +84,9 @@ def withSpanPinned {α : Type} (tracer : Otel.Tracer) (name : String)
 
 /-- Run a pinned `Task.Async` body that receives the started span.
 
-The inert provider passes `Span.inert` to `body` with no provider service work. Otherwise
-behaves like `withSpanPinned`: parent resolution, child `Local` through `Task.Async.withLocal`,
-span end on success, and error status plus exception event on failure. -/
+An inert tracer passes `Span.inert` to `body` with no provider service work. Otherwise behaves
+like `withSpanPinned`: parent resolution, child `Local` through `Task.Async.withLocal`, span end
+on success, and error status plus exception event on failure. -/
 def inSpanPinned {α : Type} (tracer : Otel.Tracer) (name : String)
     (body : Otel.Span → LeanIn.Task.Async α)
     (kind : Otel.SpanKind := .internal) (attributes : Otel.Attributes := [])

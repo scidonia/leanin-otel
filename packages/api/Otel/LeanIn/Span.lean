@@ -59,8 +59,8 @@ def activeSpanContext : LeanIn.Task.Async (Option Otel.SpanContext) := do
 
 /-- Run a `Task.Async` body inside a span.
 
-With an inert provider (`TracerProvider.inert`), runs `body` unchanged with no span or provider
-service work. Otherwise starts a span named `name` with the resolved parent, installs the child
+With an inert tracer (`Tracer.inert`), runs `body` unchanged with no span or provider service
+work. Otherwise starts a span named `name` with the resolved parent, installs the child
 `Local` via `Task.Async.withLocal`, ends the span on completion, and restores the enclosing
 `Local`. A synchronous `IO.Error` raise records error status and an exception event, ends the
 span, and rethrows. -/
@@ -68,7 +68,7 @@ def withSpan {α : Type} (tracer : Otel.Tracer) (name : String)
     (body : LeanIn.Task.Async α)
     (kind : Otel.SpanKind := .internal) (attributes : Otel.Attributes := [])
     (parent : Option Otel.SpanContext := none) : LeanIn.Task.Async α :=
-  if tracer.provider.isInert then
+  if tracer.isInert then
     body
   else
     ⟨fun k ctx => do
@@ -84,14 +84,14 @@ def withSpan {α : Type} (tracer : Otel.Tracer) (name : String)
 
 /-- Run a `Task.Async` body that receives the started span.
 
-The inert provider passes `Span.inert` to `body` with no provider work. Otherwise behaves like
+An inert tracer passes `Span.inert` to `body` with no provider work. Otherwise behaves like
 `withSpan`: resolved parent, child `Local`, span end on completion, enclosing `Local` restored,
 and error status/exception recorded on a synchronous `IO.Error` raise. -/
 def inSpan {α : Type} (tracer : Otel.Tracer) (name : String)
     (body : Otel.Span → LeanIn.Task.Async α)
     (kind : Otel.SpanKind := .internal) (attributes : Otel.Attributes := [])
     (parent : Option Otel.SpanContext := none) : LeanIn.Task.Async α :=
-  if tracer.provider.isInert then
+  if tracer.isInert then
     body Otel.Span.inert
   else
     ⟨fun k ctx => do
@@ -107,7 +107,7 @@ def inSpan {α : Type} (tracer : Otel.Tracer) (name : String)
 
 /-- Run a `Task.EAsync` body inside a span.
 
-With an inert provider, runs `body` unchanged. Otherwise starts the span, installs the child
+With an inert tracer, runs `body` unchanged. Otherwise starts the span, installs the child
 `Local` via `Task.Async.withLocal`, ends the span on both `.ok` and `.error` results, and
 restores the enclosing `Local`. An `.error e` result records `Status.error` with message
 `toString e` and an exception event before returning the error; a synchronous `IO.Error` raise
@@ -116,7 +116,7 @@ def withSpanE {ε α : Type} [ToString ε] (tracer : Otel.Tracer) (name : String
     (body : LeanIn.Task.EAsync ε α)
     (kind : Otel.SpanKind := .internal) (attributes : Otel.Attributes := [])
     (parent : Option Otel.SpanContext := none) : LeanIn.Task.EAsync ε α :=
-  if tracer.provider.isInert then
+  if tracer.isInert then
     body
   else
     ⟨fun k ctx => do
@@ -137,14 +137,14 @@ def withSpanE {ε α : Type} [ToString ε] (tracer : Otel.Tracer) (name : String
 
 /-- Run a `Task.EAsync` body that receives the started span.
 
-The inert provider passes `Span.inert` to `body` with no provider work. Otherwise behaves like
+An inert tracer passes `Span.inert` to `body` with no provider work. Otherwise behaves like
 `withSpanE`: resolved parent, child `Local`, span end on `.ok` or `.error`, enclosing `Local`
 restored, error status plus exception event on `.error e` or synchronous `IO.Error` raise. -/
 def inSpanE {ε α : Type} [ToString ε] (tracer : Otel.Tracer) (name : String)
     (body : Otel.Span → LeanIn.Task.EAsync ε α)
     (kind : Otel.SpanKind := .internal) (attributes : Otel.Attributes := [])
     (parent : Option Otel.SpanContext := none) : LeanIn.Task.EAsync ε α :=
-  if tracer.provider.isInert then
+  if tracer.isInert then
     body Otel.Span.inert
   else
     ⟨fun k ctx => do

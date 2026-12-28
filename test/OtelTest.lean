@@ -15,6 +15,9 @@ import OtelTest.LeanIn
 import OtelTest.Install
 import OtelTest.Collector
 import OtelTest.E2E
+import OtelTest.ApiPackage
+import OtelTest.ApiSurface
+import OtelTest.Dependency
 
 open OtelTest
 
@@ -36,5 +39,8 @@ def main : IO UInt32 :=
     ("leanin", checkLeanIn),
     ("install", checkInstall),
     ("collector", checkCollector),
-    ("e2e", checkE2E)
+    ("e2e", checkE2E),
+    ("apiPackage", checkApiPackage),
+    ("apiSurface", checkApiSurface),
+    ("dependency", checkDependency)
   ]

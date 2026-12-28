@@ -2,6 +2,8 @@ import OtelTest.Foundation
 import OtelTest.Collector
 import OtelTest.LeanIn.Harness
 import Otel
+import Otel.Install
+import Otel.Testing
 import LeanIn.Task.Basic
 import LeanIn.Task.Error
 import Lean.Data.Json

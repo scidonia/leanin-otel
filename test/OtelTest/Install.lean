@@ -1,5 +1,7 @@
 import OtelTest.Foundation
 import Otel
+import Otel.Install
+import Otel.Testing
 import Lean.Data.Json
 
 namespace OtelTest
@@ -235,13 +237,7 @@ private def checkIn1 (h : Harness) : IO Unit := do
       ({ name := "leanin-otel", version := "0.1.0", attributes := [] } : Scope)
     checkEq h "IN1 resource derives from config" bundle.resource
       (Resource.build parsed.config none)
-    checkEq h "IN1 tracer provider scope and resource" true
-      (bundle.tracer.provider.scope == bundle.scope &&
-        bundle.tracer.provider.resource == bundle.resource)
-    checkEq h "IN1 tracer provider queue and sampler" true
-      (bundle.tracer.provider.exportQueue.isSome &&
-        bundle.tracer.provider.sampler == parsed.config.sampler)
-    checkEq h "IN1 tracer provider active" bundle.tracer.provider.isInert false
+    checkEq h "IN1 tracer provider active" bundle.tracer.isInert false
     let logClockNow ← bundle.logger.clock.nowUnixNanos
     let logClockMono ← bundle.logger.clock.monoNanos
     let optsClockNow ← te.opts.clock.nowUnixNanos
@@ -258,17 +254,48 @@ private def checkIn1 (h : Harness) : IO Unit := do
       { name := "custom-scope", version := "9.9.9", attributes := [] }
     checkEq h "IN1 custom scope applied" true
       (b2.scope == expectedCustom &&
-        b2.tracer.provider.scope == b2.scope &&
+        !b2.tracer.isInert &&
         b2.logger.scope == b2.scope &&
         b2.meter.scope == b2.scope)
+    let beforeB2 ← te.requests.get
+    let b2Span ← b2.tracer.startSpan "in1-custom-scope-span"
+    b2Span.endSpan
+    checkEq h "IN1 custom scope bundle flush bounded"
+      ((← runBounded b2.flush) == some ()) true
+    let afterB2 ← te.requests.get
+    let b2Requests := newRequests afterB2 beforeB2
+    let b2TraceOk :=
+      match payloadObj? b2Requests "http://127.0.0.1:4318/v1/traces" with
+      | some j =>
+          firstSpanName? j == some "in1-custom-scope-span" &&
+            resourceAttrsOk j "resourceSpans"
+              (attrStringPairs (Resource.build parsed.config none).attributes) &&
+            scopeOk j "resourceSpans" "scopeSpans" expectedCustom
+      | none => false
+    checkEq h "IN1 custom scope trace payload carries span resource and scope" b2TraceOk true
     let supplied : Resource :=
       { attributes := [("service.name", Value.string "supplied")] }
     let b3 ← registerBundle bundles
       (← Otel.Install.installWithResource parsed.config supplied te.opts)
     checkEq h "IN1 installWithResource keeps supplied resource" true
       (b3.resource == supplied &&
-        b3.tracer.provider.resource == supplied &&
+        !b3.tracer.isInert &&
         b3.logger.resource == supplied)
+    let beforeB3 ← te.requests.get
+    let b3Span ← b3.tracer.startSpan "in1-supplied-resource-span"
+    b3Span.endSpan
+    checkEq h "IN1 supplied resource bundle flush bounded"
+      ((← runBounded b3.flush) == some ()) true
+    let afterB3 ← te.requests.get
+    let b3Requests := newRequests afterB3 beforeB3
+    let b3TraceOk :=
+      match payloadObj? b3Requests "http://127.0.0.1:4318/v1/traces" with
+      | some j =>
+          firstSpanName? j == some "in1-supplied-resource-span" &&
+            resourceAttrsOk j "resourceSpans" (attrStringPairs supplied.attributes) &&
+            scopeOk j "resourceSpans" "scopeSpans" b3.scope
+      | none => false
+    checkEq h "IN1 supplied resource trace payload carries span resource and scope" b3TraceOk true
     let optsProcess := { te.opts with processName := some "/usr/bin/worker" }
     let b4 ← registerBundle bundles (← Otel.Install.install parsed.config optsProcess)
     checkEq h "IN1 install derives resource with process name" true
@@ -292,13 +319,27 @@ private def checkIn1 (h : Harness) : IO Unit := do
     checkEq h "IN1 config warnings precede install warnings" b5.warnings expected5
     checkEq h "IN1 warning messages emitted once in order" (← te.warns.get)
       (b5.warnings.map InstallWarning.message)
+    let parsedSampler := Config.parse
+      (in1Env ++ [("OTEL_TRACES_SAMPLER", "always_off")])
+    checkEq h "IN1 always_off parse warnings empty" parsedSampler.warnings
+      ([] : List Warning)
+    let b6 ← registerBundle bundles
+      (← Otel.Install.installFromParseResult parsedSampler te.opts)
+    checkEq h "IN1 always_off tracer and traces active" true
+      (!b6.tracer.isInert && b6.activeSignals.contains Signal.traces)
+    let offSpan ← b6.tracer.startSpan "in1-always-off-span"
+    checkEq h "IN1 always_off installed span is non-recording and unsampled"
+      (offSpan.isRecording && offSpan.context.isSampled) false
+    let beforeDefault ← te.requests.get
     let span ← bundle.tracer.startSpan "in1-span"
+    check h "IN1 tracer span is recording and sampled"
+      (span.isRecording && span.context.isSampled)
     span.endSpan
     Logger.info bundle.logger (Value.string "in1-log")
     let counter ← bundle.meter.counter "in1-counter" {}
     counter.addInt 2
     checkEq h "IN1 flush completes bounded" ((← runBounded bundle.flush) == some ()) true
-    let requests ← te.requests.get
+    let requests := newRequests (← te.requests.get) beforeDefault
     checkEq h "IN1 flush requests cover three signal paths" true
       (requests.length == 3 &&
         requests.all (fun r => r.method == "POST") &&
@@ -311,6 +352,14 @@ private def checkIn1 (h : Harness) : IO Unit := do
       | some j =>
           firstSpanName? j == some "in1-span" && traceCounts? j == some (1, 1, 1)
       | none => false
+    let traceScopeOk :=
+      match payloadObj? requests "http://127.0.0.1:4318/v1/traces" with
+      | some j =>
+          resourceAttrsOk j "resourceSpans"
+              (attrStringPairs bundle.resource.attributes) &&
+            scopeOk j "resourceSpans" "scopeSpans" bundle.scope
+      | none => false
+    checkEq h "IN1 tracer span carries bundle resource and scope" traceScopeOk true
     let logOk :=
       match payloadObj? requests "http://127.0.0.1:4318/v1/logs" with
       | some j =>
@@ -352,7 +401,7 @@ private def checkIn2 (h : Harness) : IO Unit := do
       [InstallWarning.sdkDisabled]
     checkEq h "IN2 warn emitted sdkDisabled once" (← te.warns.get)
       [InstallWarning.sdkDisabled.message]
-    checkEq h "IN2 tracer inert" bundle.tracer.provider.isInert true
+    checkEq h "IN2 tracer inert" bundle.tracer.isInert true
     checkEq h "IN2 logger inert" bundle.logger.queue.isNone true
     checkEq h "IN2 meter scope retained" bundle.meter.scope bundle.scope
     let span ← bundle.tracer.startSpan "in2-span"
@@ -392,7 +441,7 @@ private def checkIn3 (h : Harness) : IO Unit := do
         (← te.warns.get)
         [(InstallWarning.noExporter [Signal.traces, Signal.logs, Signal.metrics]).message]
       checkEq h s!"IN3 {caseLabel} inert handles" true
-        (bundle.tracer.provider.isInert && bundle.logger.queue.isNone &&
+        (bundle.tracer.isInert && bundle.logger.queue.isNone &&
           bundle.meter.scope == bundle.scope)
       let span ← bundle.tracer.startSpan "in3-span"
       span.endSpan
@@ -428,10 +477,7 @@ private def checkIn4 (h : Harness) : IO Unit := do
       (bundle.warnings == [InstallWarning.noExporter [Signal.logs, Signal.metrics]] &&
         (← teA.warns.get) == bundle.warnings.map InstallWarning.message)
     checkEq h "IN4A tracer active" true
-      (!bundle.tracer.provider.isInert &&
-        bundle.tracer.provider.exportQueue.isSome &&
-        bundle.tracer.provider.scope == bundle.scope &&
-        bundle.tracer.provider.resource == bundle.resource)
+      !bundle.tracer.isInert
     checkEq h "IN4A logger inert" bundle.logger.queue.isNone true
     checkEq h "IN4A meter scope retained" bundle.meter.scope bundle.scope
     let span ← bundle.tracer.startSpan "in4-a"
@@ -459,7 +505,10 @@ private def checkIn4 (h : Harness) : IO Unit := do
           match parseObj? req.body with
           | some j =>
               traceCounts? j == some (1, 1, 1) &&
-                firstSpanName? j == some "in4-a"
+                firstSpanName? j == some "in4-a" &&
+                resourceAttrsOk j "resourceSpans"
+                  (attrStringPairs bundle.resource.attributes) &&
+                scopeOk j "resourceSpans" "scopeSpans" bundle.scope
           | none => false
       | none => false
     checkEq h "IN4A trace payload carries recorded span" traceOk true
@@ -488,8 +537,7 @@ private def checkIn4 (h : Harness) : IO Unit := do
       (bundle.warnings == ([] : List InstallWarning) &&
         (← teB.warns.get) == ([] : List String))
     checkEq h "IN4B tracer and logger active" true
-      (!bundle.tracer.provider.isInert &&
-        bundle.tracer.provider.exportQueue.isSome &&
+      (!bundle.tracer.isInert &&
         bundle.logger.queue.isSome &&
         bundle.logger.resource == bundle.resource &&
         bundle.logger.scope == bundle.scope)
@@ -566,7 +614,7 @@ private def checkIn5 (h : Harness) : IO Unit := do
         (← teA.warns.get).length == 2)
     checkEq h "IN5A active signals empty and inert" true
       (bundle.activeSignals == ([] : List Signal) && bundle.isInert &&
-        bundle.tracer.provider.isInert && bundle.logger.queue.isNone &&
+        bundle.tracer.isInert && bundle.logger.queue.isNone &&
         bundle.meter.scope == bundle.scope)
     let span ← bundle.tracer.startSpan "in5-a"
     span.endSpan
@@ -603,7 +651,7 @@ private def checkIn5 (h : Harness) : IO Unit := do
       (bundle.warnings.map InstallWarning.message)
     checkEq h "IN5B handles inert" true
       (bundle.activeSignals == ([] : List Signal) && bundle.isInert &&
-        bundle.tracer.provider.isInert && bundle.logger.queue.isNone &&
+        bundle.tracer.isInert && bundle.logger.queue.isNone &&
         bundle.meter.scope == bundle.scope)
     let span ← bundle.tracer.startSpan "in5-b"
     span.endSpan
@@ -639,8 +687,7 @@ private def checkIn6 (h : Harness) : IO Unit := do
       (bundle.warnings == [InstallWarning.noExporter [Signal.metrics]] &&
         (← teA.warns.get) == bundle.warnings.map InstallWarning.message)
     checkEq h "IN6A tracer and logger active" true
-      (!bundle.tracer.provider.isInert &&
-        bundle.tracer.provider.exportQueue.isSome && bundle.logger.queue.isSome)
+      (!bundle.tracer.isInert && bundle.logger.queue.isSome)
     let span ← bundle.tracer.startSpan "in6-a"
     span.endSpan
     Logger.info bundle.logger (Value.string "hello-in6")
@@ -746,7 +793,7 @@ private def checkIn6 (h : Harness) : IO Unit := do
       (← teC.warns.get) (bundle.warnings.map InstallWarning.message)
     checkEq h "IN6C handles inert" true
       (bundle.activeSignals == ([] : List Signal) && bundle.isInert &&
-        bundle.tracer.provider.isInert && bundle.logger.queue.isNone &&
+        bundle.tracer.isInert && bundle.logger.queue.isNone &&
         bundle.meter.scope == bundle.scope)
     let span ← bundle.tracer.startSpan "in6-c"
     span.endSpan
@@ -783,7 +830,7 @@ private def checkIn6 (h : Harness) : IO Unit := do
           [InstallWarning.noExporter [Signal.traces, Signal.logs, Signal.metrics]] &&
         (← teD.warns.get) == bundle.warnings.map InstallWarning.message)
     checkEq h "IN6D handles inert" true
-      (bundle.tracer.provider.isInert && bundle.logger.queue.isNone &&
+      (bundle.tracer.isInert && bundle.logger.queue.isNone &&
         bundle.meter.scope == bundle.scope)
     let span ← bundle.tracer.startSpan "in6-d"
     span.endSpan
@@ -823,9 +870,8 @@ private def checkIn7 (h : Harness) : IO Unit := do
     checkEq h "IN7A parse warnings empty" parsed.warnings ([] : List Warning)
     checkEq h "IN7A resource attributes exact" bundle.resource.attributes expected7a
     checkEq h "IN7A handles carry bundle resource and scope" true
-      (bundle.tracer.provider.resource == bundle.resource &&
+      (!bundle.tracer.isInert &&
         bundle.logger.resource == bundle.resource &&
-        bundle.tracer.provider.scope == bundle.scope &&
         bundle.logger.scope == bundle.scope &&
         bundle.meter.scope == bundle.scope)
     let span ← bundle.tracer.startSpan "in7-span"

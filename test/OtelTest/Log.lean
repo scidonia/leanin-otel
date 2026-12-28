@@ -1,5 +1,6 @@
 import OtelTest.Foundation
 import Otel.Log
+import Otel.Log.Provider
 import Otel.Testing
 
 namespace OtelTest

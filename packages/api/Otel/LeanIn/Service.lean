@@ -25,7 +25,7 @@ namespace Otel.LeanIn
 /-- Wrap a service handler with a server span and per-entry `Local` seeding.
 
 Returns a `HandlerWithLocal` whose `runWithLocal entryLocal push acc done`:
-- with an inert provider, runs `body entryLocal push acc done` unchanged;
+- with an inert tracer, runs `body entryLocal push acc done` unchanged;
 - otherwise derives the parent from `extract request` when that context is valid, else from the
   valid `spanContextOfLocal entryLocal`, else root;
 - starts a span (default kind `.server`) with `tracer.startSpan`;
@@ -43,7 +43,7 @@ def handlerWithSpan {Req Res : Type} (tracer : Otel.Tracer) (name : String)
     (kind : Otel.SpanKind := .server) (attributes : Otel.Attributes := [])
     : LeanIn.Async.Service.HandlerWithLocal Req Res :=
   { runWithLocal := fun entryLocal push acc done => do
-      if tracer.provider.isInert then
+      if tracer.isInert then
         body entryLocal push acc done
       else
         let request := acc.payload.payload
