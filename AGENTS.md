@@ -20,9 +20,18 @@
   `Otel.Otlp.Protobuf` encoders and `Otel.Export` interfaces, while the root and API packages
   never depend on it. Root `Otel.Config` and `Otel.Install` remain OTLP-over-HTTP only;
   OTLP/gRPC uses the package-local configuration and exporters. See `packages/grpc/README.md`.
+- The optional journald package `leanin-otel-journald` under `packages/journald` provides the
+  native systemd journal log sink `Otel.Journald.sink` over an `AF_UNIX`/`SOCK_DGRAM` socket
+  (default `/run/systemd/journal/socket`), with pure-Lean native journal protocol encoding
+  (`Otel.Journald.Encode`) and a libc-only C socket shim (`c/journald_socket.c`, Linux guarded
+  with a portable `ENOSYS` fallback). It is a standalone Lake package with its own
+  `lakefile.lean`, `lake-manifest.json` and `lean-toolchain`; it requires only
+  `leanin-otel-api` by path and inherits the pinned LeanIn revision, with no `libsystemd`,
+  `libuv`, OpenSSL or new git dependency, while the root and API packages never depend on it.
+  See `packages/journald/README.md`.
 - The core package libraries (`Otel.LeanIn` in `packages/api` and `Otel.Install` at the root)
   are built with `warningAsError` enabled on the package, and `packages/grpc/lakefile.lean`
-  sets `warningAsError` for the optional package.
+  and `packages/journald/lakefile.lean` set `warningAsError` for the optional packages.
 - The test suite is a separate Lake package in `test/` with its own manifest and toolchain
   file. The root `lake test` driver runs `lake test` in `test/`. The API-only consumer fixture
   under `test/api-consumer/` is a separate Lake package with its own manifest and toolchain
@@ -45,11 +54,14 @@
   may import API `Otel.*` modules and sibling root `Otel.*` modules. No production module
   imports the Lean compiler library, and there is no direct `leanin-core` requirement.
 - `lake-manifest.json`, `test/lake-manifest.json`, `packages/api/lake-manifest.json`,
-  `test/api-consumer/lake-manifest.json`, `packages/grpc/lake-manifest.json` and `flake.lock`
-  are tracked and are regenerated only when dependencies change. The optional package also
-  tracks `packages/grpc/lakefile.lean`, `packages/grpc/lean-toolchain` and
-  `packages/grpc/README.md`; `packages/grpc/tests/check_pins.py` checks the README pin table
-  against `packages/grpc/lake-manifest.json`.
+  `test/api-consumer/lake-manifest.json`, `packages/grpc/lake-manifest.json`,
+  `packages/journald/lake-manifest.json` and `flake.lock` are tracked and are regenerated only
+  when dependencies change. The optional packages also track their own `lakefile.lean`,
+  `lean-toolchain` and `README.md` under `packages/grpc` and `packages/journald`;
+  `packages/grpc/tests/check_pins.py` checks the README pin table against
+  `packages/grpc/lake-manifest.json`, and `packages/journald/tests/check_isolation.py` checks
+  the journald package's API-only path requirement, manifest pins, module imports, C-shim
+  portability and toolchain match.
 
 ## Gate
 
@@ -81,4 +93,18 @@ cd packages/grpc && nix develop ../.. -c lake test
 
 ```bash
 nix develop -c python3 packages/grpc/tests/check_pins.py
+```
+
+Optional journald package build, smoke test and isolation check:
+
+```bash
+cd packages/journald && nix develop ../.. -c lake build
+```
+
+```bash
+cd packages/journald && nix develop ../.. -c lake test
+```
+
+```bash
+cd packages/journald && nix develop ../.. -c python3 tests/check_isolation.py
 ```

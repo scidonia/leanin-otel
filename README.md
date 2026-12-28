@@ -1,7 +1,8 @@
 # leanin-otel
 
-This repository provides three Lean 4 Lake packages: two provide OpenTelemetry traces, logs and
-metrics for LeanIn programs, and the third is an optional OTLP/gRPC exporter package:
+This repository provides four Lean 4 Lake packages: two provide OpenTelemetry traces, logs and
+metrics for LeanIn programs, and the other two are optional packages for a native journald log
+sink and OTLP/gRPC export:
 
 - `leanin-otel-api` under `packages/api` provides the dependency-light emission API:
   - an immutable telemetry model (`Otel.Value`, `Otel.Attributes`, `Otel.TraceContext`,
@@ -39,6 +40,14 @@ metrics for LeanIn programs, and the third is an optional OTLP/gRPC exporter pac
   `4317`, cleartext h2c and TLS); it is pinned to the published `leanin-grpc` release. See
   [packages/grpc/README.md](packages/grpc/README.md). Neither `leanin-otel-api` nor root
   `leanin-otel` depends on it.
+- `leanin-otel-journald` under `packages/journald` is an optional standalone Lake package
+  providing the native systemd journal log sink `Otel.Journald.sink`: it encodes each
+  `LogRecord` with the native journal protocol and sends one Unix datagram per record to
+  `/run/systemd/journal/socket` by default (configurable `socketPath`), using a libc-only C
+  shim on Linux with a portable `ENOSYS` fallback elsewhere. It requires only
+  `leanin-otel-api` by path and links no `libsystemd`, `libuv`, OpenSSL or new git
+  dependency; neither `leanin-otel-api` nor root `leanin-otel` depends on it. See
+  [packages/journald/README.md](packages/journald/README.md).
 
 The API package's root module `Otel` publicly imports only API modules (`Otel.Value`,
 `Otel.TraceContext`, `Otel.Clock`, `Otel.Data`, `Otel.Conventions`, `Otel.Global`,
@@ -62,14 +71,18 @@ its inherited `leanin-core` path package, with no exporter, installation, `sc-ht
 - The LeanIn dependency is pinned from Git at revision
   `919801f4aae2acb81992d727fce05d5dc84fe33e` (LeanIn v0.35.0) in `lakefile.lean`,
   `packages/api/lakefile.lean` and `test/lakefile.toml`; `packages/grpc/lakefile.lean` pins
-  LeanIn for the optional package at tag `v0.35.0`, resolved to the same revision in its
+  LeanIn for that optional package at tag `v0.35.0`, resolved to the same revision in its
   manifest, and its full release pin table is recorded in
-  [packages/grpc/README.md](packages/grpc/README.md). The API-only consumer fixture requires
-  only `leanin-otel-api` and inherits the pinned LeanIn package in its manifest.
-  `lake-manifest.json`, `test/lake-manifest.json`, `packages/api/lake-manifest.json`,
-  `test/api-consumer/lake-manifest.json`, `packages/grpc/lake-manifest.json` and `flake.lock`
-  are tracked; the optional package also tracks its own `lakefile.lean`,
-  `lake-manifest.json` and `lean-toolchain`.
+  [packages/grpc/README.md](packages/grpc/README.md). `packages/journald/lakefile.lean`
+  requires only `leanin-otel-api` by path, and its manifest inherits the same pinned LeanIn
+  revision; see [packages/journald/README.md](packages/journald/README.md). The API-only
+  consumer fixture requires only `leanin-otel-api` and inherits the pinned LeanIn package in
+  its manifest. `lake-manifest.json`, `test/lake-manifest.json`,
+  `packages/api/lake-manifest.json`, `test/api-consumer/lake-manifest.json`,
+  `packages/grpc/lake-manifest.json`, `packages/journald/lake-manifest.json` and
+  `flake.lock` are tracked; the optional packages also track their own `lakefile.lean`,
+  `lake-manifest.json`, `lean-toolchain` and `README.md` under `packages/grpc` and
+  `packages/journald`.
 - The root package additionally requires the released `sc-http-lean` v0.34.2 `http` package
   and its `«transport-std»` subpackage (subdirectory `packages/transport-std`) from
   `https://github.com/scidonia/sc-http-lean.git`, materialized at revision
@@ -81,8 +94,8 @@ its inherited `leanin-core` path package, with no exporter, installation, `sc-ht
   `«transport-std»` and `sc_tls` entries, and `test/lakefile.toml` links the test executable
   against OpenSSL (`-lssl`, `-lcrypto`).
 - The core package libraries (`Otel.LeanIn` in `packages/api` and `Otel.Install` at the root)
-  are built with `warningAsError` enabled, and `packages/grpc/lakefile.lean` sets
-  `warningAsError` for the optional package as well.
+  are built with `warningAsError` enabled, and `packages/grpc/lakefile.lean` and
+  `packages/journald/lakefile.lean` set `warningAsError` for the optional packages as well.
 
 Build the SDK package and run the test package from the repository root (the `nix develop`
 commands bring their own toolchain environment):
@@ -102,6 +115,18 @@ cd packages/api && nix develop ../.. -c lake build
 
 ```bash
 cd test/api-consumer && nix develop ../.. -c lake build
+```
+
+The optional packages build and test standalone from the repository root; the root gate does
+not require either of them. The journald package's `lake test` driver runs its encoder smoke
+executable, its sink smoke executable and then the isolation check:
+
+```bash
+cd packages/grpc && nix develop ../.. -c lake build
+cd packages/grpc && nix develop ../.. -c lake test
+cd packages/journald && nix develop ../.. -c lake build
+cd packages/journald && nix develop ../.. -c lake test
+cd packages/journald && nix develop ../.. -c python3 tests/check_isolation.py
 ```
 
 ## Installation and consumer wiring
@@ -1057,3 +1082,7 @@ Run the gate from the repository root:
 nix develop -c lake build
 nix develop -c lake test
 ```
+
+The optional packages (`packages/grpc`, `packages/journald`) have their own tests and are not
+part of the root gate; their standalone build and test commands are under
+[Requirements and build](#requirements-and-build).
