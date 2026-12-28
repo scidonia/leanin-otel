@@ -28,7 +28,9 @@ protocol-adapter telemetry contract. The 0.1 delivery remains in git history.
   (amendment revision 9). H1 also owns `tests/http.contract.md` and `tests/http/` for its
   Assurance behavior contract and fixtures (amendment revision 10). H1 also shares
   `Otel/Log/Provider.lean` to convert that module to
-  non-`module` style alongside the HTTP adapter conversion (amendment revision 11).
+  non-`module` style alongside the HTTP adapter conversion (amendment revision 11). G1 shares
+  `README.md` and `AGENTS.md` to distinguish the root SDK's HTTP-only limits from the optional
+  `packages/grpc` OTLP/gRPC exporters and TLS support (amendment revision 12).
 - **Late binding without abandoning explicit handles.** The API package provides inert defaults
   and an explicit optional global/current telemetry slot that `Otel.Install` can populate at
   startup. Explicit handles remain the deterministic path for tests and embedding and override
@@ -507,6 +509,27 @@ gate `nix develop -c lake build && nix develop -c lake test`.
           "basis": "shared-surface"
         }
       ]
+    },
+    {
+      "revision": 12,
+      "source": "#proposal",
+      "reason": "G1 adds OTLP/gRPC exporters and TLS to the optional packages/grpc package; root README and AGENTS package/limit claims must be updated to distinguish root SDK from the optional package",
+      "changes": [
+        {
+          "item": "G1",
+          "field": "ownedPaths",
+          "kind": "ownership",
+          "from": [
+            "packages/grpc"
+          ],
+          "to": [
+            "packages/grpc",
+            "README.md",
+            "AGENTS.md"
+          ],
+          "basis": "shared-surface"
+        }
+      ]
     }
   ],
   "collector": "dag/otel-0.2",
@@ -875,7 +898,9 @@ gate `nix develop -c lake build && nix develop -c lake test`.
         "GRPC_PKG"
       ],
       "ownedPaths": [
-        "packages/grpc/"
+        "packages/grpc",
+        "README.md",
+        "AGENTS.md"
       ],
       "profile": "Standard",
       "workflow": "build-first",
