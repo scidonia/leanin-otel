@@ -81,12 +81,26 @@ def text : Severity → String
 
 end Severity
 
-/-- A logger bound to an instrumentation scope, resource, clock and optional export queue. -/
+/-- The concrete log behavior a dynamic handle resolves to; carries no resolver. -/
+structure LoggerTarget where
+  scope : Scope
+  resource : Resource
+  clock : Clock
+  queue : Option (ExportQueue LogRecord)
+
+/-- A logger bound to an instrumentation scope, resource, clock and optional export queue.
+
+An explicit handle leaves `resolve` as `none` and uses its own queue, ignoring any global
+telemetry slot. A dynamic handle sets `resolve`; `Logger.log` awaits it before consulting the
+queue and does nothing when it yields `none`. The resolved value is a concrete `LoggerTarget`,
+not a `Logger`, because a structure cannot contain itself through `IO`. -/
 structure Logger where
   scope : Scope
   resource : Resource
   clock : Clock
   queue : Option (ExportQueue LogRecord)
+  /-- Optional dynamic resolver consulted before the queue check. -/
+  resolve : Option (IO (Option LoggerTarget)) := none
 
 namespace Logger
 
@@ -94,39 +108,83 @@ namespace Logger
 def noop (scope : Scope := {}) : Logger :=
   { scope := scope, resource := {}, clock := Clock.fixed 0, queue := none }
 
-/-- Record a log entry and enqueue it without waiting for export; a noop logger does nothing. -/
+private def resolveTarget (logger : Logger) : IO (Option LoggerTarget) := do
+  match logger.resolve with
+  | some resolve => resolve
+  | none =>
+      pure (some
+        { scope := logger.scope
+          resource := logger.resource
+          clock := logger.clock
+          queue := logger.queue })
+
+private def logWithQueue (scope : Scope) (resource : Resource) (clock : Clock)
+    (queue : ExportQueue LogRecord) (severity : Severity) (body : Value)
+    (attributes : Attributes) (timeUnixNano : Option Nat)
+    (observedTimeUnixNano : Option Nat) (spanContext : Option SpanContext) : IO Unit := do
+  let (time, observed) ←
+    match timeUnixNano, observedTimeUnixNano with
+    | some t, some o => pure (t, o)
+    | some t, none => do
+        let now ← clock.nowUnixNanos
+        pure (t, now)
+    | none, some o => do
+        let now ← clock.nowUnixNanos
+        pure (now, o)
+    | none, none => do
+        let now ← clock.nowUnixNanos
+        pure (now, now)
+  let record : LogRecord :=
+    { timeUnixNano := time
+      observedTimeUnixNano := observed
+      severityNumber := severity.number
+      severityText := severity.text
+      body := body
+      attributes := attributes
+      spanContext := spanContext
+      resource := resource
+      scope := scope }
+  let _ ← queue.enqueue record
+  pure ()
+
+/-- Record a log entry and enqueue it without waiting for export; a noop logger does nothing.
+
+A dynamic handle resolves the current logger first; when the resolution is `none` the call
+returns before reading the clock, formatting the severity or constructing a log record. An
+explicit handle uses its own queue, so a logger with `queue := none` performs no work. -/
 def log (logger : Logger) (severity : Severity) (body : Value)
     (attributes : Attributes := [])
     (timeUnixNano : Option Nat := none)
     (observedTimeUnixNano : Option Nat := none)
     (spanContext : Option SpanContext := none) : IO Unit := do
-  match logger.queue with
-  | none => pure ()
-  | some queue =>
-      let (time, observed) ←
-        match timeUnixNano, observedTimeUnixNano with
-        | some t, some o => pure (t, o)
-        | some t, none => do
-            let now ← logger.clock.nowUnixNanos
-            pure (t, now)
-        | none, some o => do
-            let now ← logger.clock.nowUnixNanos
-            pure (now, o)
-        | none, none => do
-            let now ← logger.clock.nowUnixNanos
-            pure (now, now)
-      let record : LogRecord :=
-        { timeUnixNano := time
-          observedTimeUnixNano := observed
-          severityNumber := severity.number
-          severityText := severity.text
-          body := body
-          attributes := attributes
-          spanContext := spanContext
-          resource := logger.resource
-          scope := logger.scope }
-      let _ ← queue.enqueue record
-      pure ()
+  match logger.resolve with
+  | some resolve =>
+      match ← resolve with
+      | some target =>
+          match target.queue with
+          | some queue =>
+              logWithQueue target.scope target.resource target.clock queue severity body
+                attributes timeUnixNano observedTimeUnixNano spanContext
+          | none => pure ()
+      | none => pure ()
+  | none =>
+      match logger.queue with
+      | some queue =>
+          logWithQueue logger.scope logger.resource logger.clock queue severity body
+            attributes timeUnixNano observedTimeUnixNano spanContext
+      | none => pure ()
+
+/-- Create a dynamic logger whose log calls resolve the active logger on each call.
+
+While the resolver yields `none`, `Logger.log` returns without touching the clock, formatting a
+record or enqueuing. A resolved logger that is itself dynamic is flattened to its concrete
+target. -/
+def dynamicWith (resolve : IO (Option Logger)) : Logger :=
+  { Logger.noop with
+    resolve := some (do
+      match ← resolve with
+      | none => pure none
+      | some active => resolveTarget active) }
 
 /-- Log at `SEVERITY_NUMBER_TRACE` (1). -/
 def trace (logger : Logger) (body : Value) (attributes : Attributes := [])

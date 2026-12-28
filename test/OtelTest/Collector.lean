@@ -215,7 +215,7 @@ private def checkCol0 (h : Harness) : IO Unit := do
 
 private def checkCol1 (h : Harness) : IO Unit := do
   let c ← OtelTest.Collector.Collector.start
-  let bundles ← IO.mkRef ([] : List Telemetry)
+  let bundles ← IO.mkRef ([] : List Otel.Install.Telemetry)
   try
     let co1Env : List (String × String) :=
       [ ("OTEL_EXPORTER_OTLP_ENDPOINT", s!"http://127.0.0.1:{c.port.toNat}")

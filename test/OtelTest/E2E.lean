@@ -201,7 +201,7 @@ private def bodyStringOnlyOk (record? : Option Lean.Json) (expected : String) : 
       fields.size == 1 && fields.get? "stringValue" == some (Lean.Json.str expected)
   | _ => false
 
-private def e2eProgram (bundle : Telemetry) (clock : Otel.Testing.ManualClock)
+private def e2eProgram (bundle : Otel.Install.Telemetry) (clock : Otel.Testing.ManualClock)
     (observed : IO.Ref (Option (Option SpanContext))) : LeanIn.Task.Async Unit :=
   Otel.LeanIn.inSpan bundle.tracer "e2e-span" (fun _span => do
     let ctxOpt ← Otel.LeanIn.activeSpanContext
@@ -215,7 +215,7 @@ private def e2eProgram (bundle : Telemetry) (clock : Otel.Testing.ManualClock)
 
 def checkE2E (h : Harness) : IO Unit := do
   let c ← OtelTest.Collector.Collector.start
-  let bundles ← IO.mkRef ([] : List Telemetry)
+  let bundles ← IO.mkRef ([] : List Otel.Install.Telemetry)
   try
     let e2eEnv : List (String × String) :=
       [ ("OTEL_EXPORTER_OTLP_ENDPOINT", s!"http://127.0.0.1:{c.port.toNat}")

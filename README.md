@@ -7,8 +7,9 @@ metrics for LeanIn programs:
   - an immutable telemetry model (`Otel.Value`, `Otel.Attributes`, `Otel.TraceContext`,
     `Otel.Data`, `Otel.Conventions`);
   - span, tracer, logger and metric handles with inert defaults (`Otel.Span`, `Otel.Tracer`,
-    `Otel.Log`, `Otel.Metrics`), plus the bounded queue handle shape and statistics
-    (`Otel.Queue`);
+    `Otel.Log`, `Otel.Metrics`), the telemetry handle bundle (`Otel.Telemetry`), the
+    process-global slot and dynamic handles (`Otel.Global`), plus the bounded queue handle
+    shape and statistics (`Otel.Queue`);
   - LeanIn ambient-context integration (`Otel.LeanIn`): span combinators, W3C header
     propagation helpers, pinned combinators and a service handler wrapper.
 - the root `leanin-otel` package provides the SDK and depends on `leanin-otel-api`:
@@ -23,8 +24,9 @@ metrics for LeanIn programs:
   - test helpers (`Otel.Testing`).
 
 The API package's root module `Otel` publicly imports only API modules (`Otel.Value`,
-`Otel.TraceContext`, `Otel.Clock`, `Otel.Data`, `Otel.Conventions`, `Otel.Span`, `Otel.Tracer`,
-`Otel.Log`, `Otel.Metrics` and `Otel.LeanIn`); it does not import `Otel.Install`,
+`Otel.TraceContext`, `Otel.Clock`, `Otel.Data`, `Otel.Conventions`, `Otel.Global`,
+`Otel.Telemetry`, `Otel.Span`, `Otel.Tracer`, `Otel.Log`, `Otel.Metrics` and `Otel.LeanIn`);
+it does not import `Otel.Install`,
 `Otel.Config`, `Otel.Resource`, `Otel.Json`, `Otel.Otlp`, `Otel.Export`, `Otel.Testing` or
 exporter modules. The root package does not declare a module `Otel`; SDK consumers import the
 root modules they use explicitly. The API package's manifest contains only pinned LeanIn and
@@ -125,10 +127,10 @@ import Otel
 import Otel.Install
 ```
 
-`Otel.Install` publicly imports `Otel.Config`, `Otel.Resource`, `Otel.Export`, `Otel.Export.*`
-and the provider modules (`Otel.Tracer.Provider`, `Otel.Log.Provider`,
-`Otel.Metrics.Provider`). Import `Otel.Testing` separately when using `InMemoryExporter` or
-`ManualClock`.
+`Otel.Install` publicly imports `Otel.Config`, `Otel.Resource`, `Otel.Export`, `Otel.Export.*`,
+`Otel.Global`, `Otel.Telemetry` and the provider modules (`Otel.Tracer.Provider`,
+`Otel.Log.Provider`, `Otel.Metrics.Provider`). Import `Otel.Testing` separately when using
+`InMemoryExporter` or `ManualClock`.
 
 ## Installing telemetry
 
@@ -176,7 +178,8 @@ def installFromEnvironment (options : Options := {}) : IO Telemetry
 | `scopeVersion` | `String` | `"0.1.0"` |
 | `warn` | `String → IO Unit` | prints `otel install warning: <message>` on stderr |
 
-`Telemetry` has the fields `tracer : Tracer`, `logger : Logger`, `meter : Meter`,
+`Telemetry` (the SDK bundle `Otel.Install.Telemetry`, distinct from the API handle bundle
+`Otel.Telemetry`) has the fields `tracer : Tracer`, `logger : Logger`, `meter : Meter`,
 `resource : Resource`, `scope : Scope`, `activeSignals : List Signal`,
 `warnings : List InstallWarning`, `isInert : Bool`, `flush : IO Unit` and
 `shutdown : IO Unit`. `activeSignals` lists the active signals in canonical order
@@ -185,6 +188,11 @@ def installFromEnvironment (options : Options := {}) : IO Telemetry
 worker, performs a final metric collection, drains all active queues and stops them. Both are
 bounded and repeatable; shutdown is idempotent and records produced afterwards are not
 exported.
+
+Every installation entry point populates `Otel.Global` with the bundle's tracer, logger and
+meter handles, even when the bundle is inert, and captures the slot generation it installed.
+`shutdown` clears the global slot only when that generation is still current, so shutting down
+an older bundle does not remove a newer installation and repeated shutdown is harmless.
 
 `InstallWarning` has these constructors, each with a single-line `message`:
 
@@ -201,6 +209,38 @@ the same order: parse warnings first, then `sdkDisabled`, or per-signal
 `unsupportedProtocol`/`exporterRefused` in signal order, then one grouped `noExporter` warning
 for the inert signals. With `OTEL_SDK_DISABLED=true`, no exporters or queues are created and
 no `noExporter` warning is added.
+
+### Late-bound global telemetry
+
+`Otel.Global` owns one process-global slot holding an optional `Otel.Telemetry` bundle. The
+slot is protected by a mutex, and its API is:
+
+- `setTelemetry (telemetry : Otel.Telemetry) : IO Nat` installs a bundle, advances the slot
+  generation and returns the new generation token;
+- `clearIfGeneration (generation : Nat) : IO Unit` clears the slot only when the current
+  generation equals the token;
+- `clearTelemetry : IO Unit` clears the slot unconditionally while advancing the generation,
+  for tests and explicit resets;
+- `currentTelemetry : IO (Option Otel.Telemetry)` reads the current bundle;
+- `tracer : Otel.Tracer`, `logger : Otel.Logger`, `meter : Otel.Meter` and
+  `telemetry : Otel.Telemetry` are dynamic handles that resolve the current slot bundle.
+
+Handles obtained before installation are inert while the slot is empty and emit through the
+installed bundle once the slot is populated, so code can capture `Otel.Global.telemetry` (or an
+individual dynamic handle) at startup and begin emitting after a later `Otel.Install` call.
+Explicit handles returned by providers or constructed directly do not consult the slot and
+override it even while the slot holds another bundle. `Tracer.startSpan` and `Logger.log`
+return immediately with no provider work, clock read, record formatting or enqueue when a
+dynamic handle resolves to `none`. The slot payload should contain concrete provider handles,
+not the dynamic `Otel.Global.*` handles. The dynamic handle values themselves carry empty
+metadata (`Meter.scope` and `Logger.scope` are `{}`); the scope, resource and clock of emitted
+records come from the handle resolved out of the slot.
+
+Metrics follow a creation-before-install contract: `Otel.Global.meter` (and `Meter.dynamicWith`)
+resolves the current meter when an instrument is created, not when it records. An instrument
+created while the slot is empty is a shared inert handle permanently and does not bind to a
+provider installed later; an instrument created after installation binds to the installed meter
+for its lifetime.
 
 ### Example: explicit API
 
@@ -522,7 +562,10 @@ is touched.
 
 ### Metrics
 
-`Telemetry.meter` is an `Otel.Meter` bound to the instrumentation scope. Instruments are
+`Telemetry.meter` is an `Otel.Meter` bound to the instrumentation scope. The dynamic
+`Otel.Global.meter` resolves the installed meter when an instrument is created, so instruments
+created before installation remain inert and instruments created afterwards record into the
+installed provider. Instruments are
 created with `meter.counter name options`, `meter.upDownCounter name options`,
 `meter.gauge name options` and `meter.histogram name options` (`InstrumentOptions` carries
 `description` and `unit`; `HistogramOptions` adds explicit bucket bounds, defaulting to
@@ -615,7 +658,7 @@ package and a pinned LeanIn requirement. The test manifest also contains the inh
 `leanin-otel-api` path package. The test executable root is `OtelTest`, which registers suites
 in `test/OtelTest.lean`: `foundation`, `conventions`, `export`, `testing`, `otlp`, `config`,
 `resource`, `log`, `trace`, `metrics`, `otlphttp`, `console`, `file`, `leanin`, `install`,
-`collector`, `e2e`, `apiPackage`, `apiSurface` and `dependency`.
+`global`, `collector`, `e2e`, `apiPackage`, `apiSurface` and `dependency`.
 
 - `test/OtelTest/Foundation.lean` audits the root, test and API manifests (pinned LeanIn,
   inherited `leanin-core`) and production import rules across both packages.
@@ -643,6 +686,9 @@ in `test/OtelTest.lean`: `foundation`, `conventions`, `export`, `testing`, `otlp
   mode, empty endpoints, signal-specific and generic endpoint enablement, unsupported
   protocols, explicit exporter lists (including flat and refused file), resource attributes,
   flush and shutdown, and post-shutdown rejection.
+- `test/OtelTest/Global.lean` covers the global telemetry slot and dynamic handles: late-bound
+  resolution, explicit handle precedence over the slot, the metrics creation-before-install
+  contract, and zero clock reads, formatting and enqueue on disabled dynamic and inert paths.
 - `test/OtelTest/Collector.lean` starts a loopback HTTP/1.1 collector fixture on
   `127.0.0.1:0`, uses `Otel.Install` with `defaultTransport`, captures `POST` requests and
   checks the three signal paths, JSON content type, headers, bodies and bounded teardown.
