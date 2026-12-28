@@ -13,6 +13,9 @@ metrics for LeanIn programs, and the third is an optional gRPC client package:
   - a protocol-adapter observer handle (`Otel.Observer`) with an inert default, client/server
     span lifecycle, validated low-cardinality route templates, structured HTTP metric updates,
     error/slow request logging, enabled/sampled gating and W3C propagation helpers;
+  - the log sink contract (`Otel.Sink`, publicly imported by `Otel.Log`): `LogSink`,
+    `LogSink.create`, `LogSink.disabled`, `LogSink.accepts`, `SinkDelivery`, `SinkStats`,
+    `SinkError`, `SinkFailure`, `SinkFailureReporter` and `defaultSinkFailureReporter`;
   - LeanIn ambient-context integration (`Otel.LeanIn`): span combinators, W3C header
     propagation helpers, pinned combinators and a service handler wrapper.
 - the root `leanin-otel` package provides the SDK and depends on `leanin-otel-api`:
@@ -22,7 +25,9 @@ metrics for LeanIn programs, and the third is an optional gRPC client package:
   - the bounded, background export queue implementation with explicit `flush` and `shutdown`
     (`Otel.Export`, including `ExportQueue.create`);
   - environment configuration and resource detection (`Otel.Config`, `Otel.Resource`);
-  - SDK providers (`Otel.Tracer.Provider`, `Otel.Log.Provider`, `Otel.Metrics.Provider`);
+  - SDK providers (`Otel.Tracer.Provider`, `Otel.Log.Provider`, `Otel.Metrics.Provider`),
+    including `LoggerProvider.withSinks` and the built-in log sinks `Otel.Log.stdoutSink`,
+    `stderrSink`, `fileSink` and `otlpSink`;
   - an installation entry point (`Otel.Install`) that turns configuration and a resource into
     a `Telemetry` bundle;
   - test helpers (`Otel.Testing`).
@@ -34,8 +39,8 @@ metrics for LeanIn programs, and the third is an optional gRPC client package:
 The API package's root module `Otel` publicly imports only API modules (`Otel.Value`,
 `Otel.TraceContext`, `Otel.Clock`, `Otel.Data`, `Otel.Conventions`, `Otel.Global`,
 `Otel.Telemetry`, `Otel.Span`, `Otel.Tracer`, `Otel.Log`, `Otel.Metrics`, `Otel.Observer` and
-`Otel.LeanIn`);
-it does not import `Otel.Install`,
+`Otel.LeanIn`); `Otel.Log` publicly imports `Otel.Sink`, so importing `Otel` also exposes the
+log sink contract. It does not import `Otel.Install`,
 `Otel.Config`, `Otel.Resource`, `Otel.Json`, `Otel.Otlp`, `Otel.Export`, `Otel.Testing` or
 exporter modules. The root package does not declare a module `Otel`; SDK consumers import the
 root modules they use explicitly. The API package's manifest contains only pinned LeanIn and
@@ -194,6 +199,9 @@ def installFromEnvironment (options : Options := {}) : IO Telemetry
 | `scopeName` | `String` | `"leanin-otel"` |
 | `scopeVersion` | `String` | `"0.1.0"` |
 | `warn` | `String → IO Unit` | prints `otel install warning: <message>` on stderr |
+| `stdoutWrite` | `String → IO Unit` | `IO.print` |
+| `stderrWrite` | `String → IO Unit` | `IO.eprint` |
+| `extraLogSinks` | `List LogSink` | `[]` |
 
 `Telemetry` (the SDK bundle `Otel.Install.Telemetry`, distinct from the API handle bundle
 `Otel.Telemetry`) has the fields `tracer : Tracer`, `logger : Logger`, `meter : Meter`,
@@ -201,10 +209,10 @@ def installFromEnvironment (options : Options := {}) : IO Telemetry
 `warnings : List InstallWarning`, `isInert : Bool`, `flush : IO Unit` and
 `shutdown : IO Unit`. `activeSignals` lists the active signals in canonical order
 `[traces, logs, metrics]`; `isInert` is true exactly when `activeSignals` is empty.
-`flush` collects metrics and drains the active queues; `shutdown` stops the periodic metric
-worker, performs a final metric collection, drains all active queues and stops them. Both are
-bounded and repeatable; shutdown is idempotent and records produced afterwards are not
-exported.
+`flush` collects metrics and drains the active queues and log sinks; `shutdown` stops the
+periodic metric worker, performs a final metric collection, drains all active queues and log
+sinks and stops them. Both are bounded and repeatable; shutdown is idempotent and records
+produced afterwards are not exported.
 
 Every installation entry point populates `Otel.Global` with the bundle's tracer, logger and
 meter handles, even when the bundle is inert, and captures the slot generation it installed.
@@ -224,8 +232,10 @@ an older bundle does not remove a newer installation and repeated shutdown is ha
 Warnings are returned in `Telemetry.warnings` and emitted once each through `Options.warn` in
 the same order: parse warnings first, then `sdkDisabled`, or per-signal
 `unsupportedProtocol`/`exporterRefused` in signal order, then one grouped `noExporter` warning
-for the inert signals. With `OTEL_SDK_DISABLED=true`, no exporters or queues are created and
-no `noExporter` warning is added.
+for the inert signals. Within the logs signal, env-exporter construction warnings precede
+warnings from programmatic `Config.logSinks` entries; disabled entries emit no warning. With
+`OTEL_SDK_DISABLED=true`, no exporters, queues or sinks are created and no `noExporter`
+warning is added.
 
 ### Late-bound global telemetry
 
@@ -343,9 +353,9 @@ approximated.
 | `OTEL_TRACES_EXPORTER` | endpoint-gated `otlp` / none | Comma-separated, case-insensitive exporter list for traces: `none`, `otlp`, `console`, `flat`, `file`. Empty/unset defaults to `[otlp]` when the resolved trace endpoint is set, otherwise no exporter. An explicit list overrides the endpoint-gated default. Unknown tokens warn (`unsupportedExporter`) and are ignored. Duplicates are collapsed preserving first order. `none` alone yields no exporter and no warning; `none` combined with other tokens warns (`conflictingExporterNone`) and yields no exporter. `otlp` requires a resolved endpoint and a supported protocol (`http/json` or `http/protobuf`); missing endpoint warns `missingOtlpEndpoint` and removes it; unsupported protocol removes `otlp` while preserving non-OTLP exporters. |
 | `OTEL_LOGS_EXPORTER` | endpoint-gated `otlp` / none | Same exporter-list semantics for logs. |
 | `OTEL_METRICS_EXPORTER` | endpoint-gated `otlp` / none | Same exporter-list semantics for metrics. |
-| `OTEL_BSP_MAX_QUEUE_SIZE` | `2048` | Positive integer capacity of each signal's pending export queue. Invalid (non-decimal or zero) warns (`invalidNumber`) and uses `2048`. When pending records reach the capacity, the newest record is dropped and `overflowDrops` is incremented. |
-| `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` | `512` | Positive integer maximum number of records per exported batch (a batch is also sent when the export worker reaches this size). Invalid warns and uses `512`. |
-| `OTEL_BSP_SCHEDULE_DELAY` | `5000` | Non-negative integer milliseconds before a pending batch is scheduled for export. `0` exports as soon as records are pending. Invalid warns and uses `5000`. Explicit `flush`/`shutdown` bypass waiting. |
+| `OTEL_BSP_MAX_QUEUE_SIZE` | `2048` | Positive integer capacity of each signal's pending export queue and of each env-selected async log sink queue in multi-sink mode. Invalid (non-decimal or zero) warns (`invalidNumber`) and uses `2048`. When pending records reach the capacity, the newest record is dropped and `overflowDrops` is incremented. |
+| `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` | `512` | Positive integer maximum number of records per exported batch for signal queues and env-selected async log sinks (a batch is also sent when the export worker reaches this size). Invalid warns and uses `512`. |
+| `OTEL_BSP_SCHEDULE_DELAY` | `5000` | Non-negative integer milliseconds before a pending batch is scheduled for export on signal queues and env-selected async log sinks. `0` exports as soon as records are pending. Invalid warns and uses `5000`. Explicit `flush`/`shutdown` bypass waiting. |
 | `OTEL_BSP_EXPORT_TIMEOUT` | `30000` | Non-negative integer milliseconds parsed into `Config.batch.exportTimeoutMs`. This field is stored but not enforced on queue exports in this version; per-request OTLP timeouts come from the `OTEL_EXPORTER_OTLP*_TIMEOUT` variables. |
 | `OTEL_METRIC_EXPORT_INTERVAL` | `60000` | Non-negative integer milliseconds between periodic metric collections. `0` disables the periodic metric worker (explicit `flush`/`shutdown` still collects). Invalid warns and uses `60000`. |
 | `OTEL_METRIC_EXPORT_TIMEOUT` | `30000` | Non-negative integer milliseconds parsed into `Config.metricExportTimeoutMs`. Stored but not enforced in this version. |
@@ -383,12 +393,91 @@ Installation builds exporters in the configured list order for each active signa
   row renderers. An empty path, zero `maxSizeBytes` or zero `maxSegments` refuses construction
   (`exporterRefused`).
 
-A signal with at least one usable exporter gets one bounded export queue and an active handle.
-Multiple usable exporters for one signal are combined into one exporter that attempts every
-listed exporter for each batch, in list order, and returns the first error in list order (all
-exporters are attempted even if an earlier one fails). If no usable exporter remains, the
-signal is inert. All signals left inert are grouped into one `noExporter` warning in canonical
-`traces`, `logs`, `metrics` order.
+For traces and metrics, and for logs in the legacy single-queue path, a signal with at least
+one usable exporter gets one bounded export queue and an active handle. Multiple usable
+exporters for one signal are combined into one exporter that attempts every listed exporter
+for each batch, in list order, and returns the first error in list order (all exporters are
+attempted even if an earlier one fails). If no usable exporter remains, the signal is inert.
+All signals left inert are grouped into one `noExporter` warning in canonical `traces`, `logs`,
+`metrics` order. This single combined log queue applies to the legacy log path; when
+`Config.logSinks` or `Options.extraLogSinks` is nonempty, logs use the multi-sink path below
+instead.
+
+### Log sinks and multi-sink installation
+
+`Otel.Config` carries a programmatic `logSinks : List LogSinkConfig := []` field (the last
+field of `Config`, defaulted so existing structure literals remain valid). `LogSinkConfig`
+holds `kind : LogSinkKind` (`stdout`, `stderr`, `file`, `otlp`), `enabled : Bool := true`,
+`minSeverity : Severity := .unspecified` (severity number 0, accepting all severities),
+`format : Option ConsoleFormat := none`, `delivery : SinkDelivery := .async`,
+`file : FileConfig := {}` and `otlp : SignalConfig := {}`. `Config.parse` and `fromEnvironment`
+are unchanged and leave `logSinks := []`; no environment variable configures programmatic
+sinks.
+
+The built-in sink constructors in `Otel.Log.Provider` return
+`IO (Except ExportError LogSink)` and take `(config := {})`, `minSeverityNumber := 0`,
+`enabled := true`, `delivery := .async`, a failure `reporter` (default
+`defaultSinkFailureReporter`) and `clock := Clock.system`:
+
+- `stdoutSink` writes console-formatted output for `config.console.format` (`pretty`, `otlp`
+  or `flat`) through `write : String → IO Unit` (default `IO.print`) using the console
+  exporter, and has the sink name `"stdout"`.
+- `stderrSink` matches `stdoutSink` with default writer `IO.eprint` and sink name `"stderr"`.
+- `fileSink` writes rotating flat JSONL through `Otel.Export.File.logsExporter config`. It
+  requires `config.console.format == .flat` and otherwise refuses with an `ExportError` whose
+  `operation` is `"configure"`; an empty path, zero `maxSizeBytes` or zero `maxSegments` also
+  refuses without filesystem activity. Its sink name is `"file"`.
+- `otlpSink` takes a `transport` (default `Otel.Export.Transport.defaultTransport`), requires
+  `config.console.format == .otlp` and otherwise refuses with a configure error, and calls
+  `Otel.Export.OtlpHttp.logsExporter` with a copy of `config` whose `logs.enabled` is set to
+  `true` (so only a missing endpoint or unsupported protocol refuses). Encoding follows
+  `config.logs.protocol`: `http/json` passes each `LogRecord` to `Otel.Otlp.encodeLogs` and
+  `http/protobuf` passes it to `Otel.Otlp.Protobuf.encodeLogs`. A `Content-Type` configured in
+  `config.logs.headers` (matched case-insensitively) is kept, otherwise the default is
+  `application/json` for `http/json` and `application/x-protobuf` for `http/protobuf`. Both
+  preserve the OTLP envelope, typed bodies, ordered and duplicate attributes, timestamps,
+  severity, span context, resource and scope. Its sink name is `"otlp"`.
+
+Every built-in constructor checks `enabled` before format validation or exporter
+construction: `enabled := false` returns `LogSink.disabled name minSeverityNumber` (an inert
+handle with zero stats) without creating a file, path, queue worker or transport request.
+Exporter failures are adapted into `SinkError` and reported as `SinkFailure` through the sink
+reporter, and are counted in the sink's `SinkStats`.
+
+Installation uses the multi-sink log path only when `config.logSinks` or
+`options.extraLogSinks` is nonempty. Otherwise the legacy single-queue log path is unchanged:
+the env-selected `OTEL_LOGS_EXPORTER` exporters are combined into one `ExportQueue`, the
+logger has `queue.isSome`, empty `sinks` and empty `Logger.sinkStats`.
+
+In the multi-sink path the logger's sinks are, in order:
+
+1. one sink per exporter selected by `OTEL_LOGS_EXPORTER` (built from the env `Config.logs`,
+   `Config.file` and `Config.console` and written through `Options.consoleWrite` for console
+   and flat exporters), named `env-console`, `env-flat`, `env-file` and `env-otlp` (duplicate
+   base names disambiguated with `#2`, `#3`, ...), at minimum severity 0 with delivery
+   `.async (capacity := config.batch.maxQueueSize) (batchSize := config.batch.maxExportBatchSize)
+   (batchDelayMillis := config.batch.scheduleDelayMs)`;
+2. one sink per `Config.logSinks` entry in order, named `stdout`, `stderr`, `file` or `otlp`
+   (duplicates disambiguated with `#2`, `#3`, ... against all earlier sink names). `format :=
+   none` selects the kind default (`.pretty` for stdout/stderr, `.flat` for file, `.otlp` for
+   OTLP). A file entry with an empty `path` uses `config.file`; an OTLP entry with no or empty
+   endpoint uses `config.logs` with logs enabled, otherwise the entry's own `otlp` signal is
+   used with logs enabled. Programmatic stdout/stderr entries write through
+   `Options.stdoutWrite`/`Options.stderrWrite`; the OTLP entry uses `Options.transport`. An
+   enabled entry that refuses, or whose OTLP protocol is unsupported, emits
+   `exporterRefused`/`unsupportedProtocol` and is omitted; a disabled entry becomes a
+   `LogSink.disabled` handle with severity `minSeverity.number` that remains in the sink list
+   without validation, I/O or a worker;
+3. `Options.extraLogSinks` appended verbatim in the supplied order, with their names and
+   reporters unchanged.
+
+The `logs` signal is active iff at least one sink in that final list is enabled; if all are
+disabled, refused or omitted, logs is inert and included in the grouped `noExporter` warning
+(disabled handles still appear in the logger's sink list with zero stats, so the logger is
+inert but `Logger.sinkStats` lists them). Sinks constructed by installation bridge failures to
+`Options.errorReporter` as `ExportFailure` with `signal := .logs` carrying the sink's
+`SinkError` operation/message/details/status (the sink name is not part of `ExportFailure`);
+`Options.extraLogSinks` keep whatever reporter they were created with.
 
 ## Collector sidecar wiring
 
@@ -431,26 +520,38 @@ literals and userinfo are not supported by the default transport; supply a custo
 
 ### Queues, batching and drops
 
-Every active signal has its own `ExportQueue` created with one dedicated background worker.
-Recording is off the caller's path:
+In the default and single-queue path every active signal has its own `ExportQueue` created
+with one dedicated background worker. In multi-sink log mode each async log sink has its own
+bounded queue and worker (`SinkDelivery.async`, with its own capacity, batch size and batch
+delay), while a direct sink (`SinkDelivery.direct`) writes synchronously on the caller's
+thread. Recording is off the caller's path:
 
 - `span.endSpan` offers a `SpanData` to the trace queue once (idempotent completion; a
   non-recording/inert span does no export);
-- `Logger.log` and its level helpers offer a `LogRecord` to the log queue;
+- `Logger.log` and its level helpers offer a `LogRecord` to the log queue, or in multi-sink
+  mode fan it out to each accepted sink (`submit`); a direct sink writes before `Logger.log`
+  returns;
 - metric instruments accumulate locally and each collection offers `MetricData` to the metric
   queue.
 
 Enqueueing never waits for an in-flight export or the exporter. Each queue is bounded by
-`OTEL_BSP_MAX_QUEUE_SIZE` pending records (default 2048). When the pending queue is full, the
-newest record is dropped and the queue's `overflowDrops` counter is incremented; once shutdown
-has begun, new records are rejected and `shutdownDrops` is incremented. `ExportQueue.stats`
-reports `accepted`, `exportedRecords`, `failedRecords`, `failedBatches`, `overflowDrops`,
-`shutdownDrops`, `pendingRecords`, `inFlightRecords` and lifecycle flags for callers using
-the queue seam directly.
+`OTEL_BSP_MAX_QUEUE_SIZE` pending records (default 2048) for signal queues and env-selected
+log sinks; programmatic `SinkDelivery.async` carries its own `capacity := 2048`,
+`batchSize := 512` and `batchDelayMillis := 5000` defaults (a batch size below 1 is treated as
+1). When the pending queue is full, the newest record is dropped and the queue's
+`overflowDrops` counter is incremented; once shutdown has begun, new records are rejected and
+`shutdownDrops` is incremented. `ExportQueue.stats` reports `accepted`, `exportedRecords`,
+`failedRecords`, `failedBatches`, `overflowDrops`, `shutdownDrops`, `pendingRecords`,
+`inFlightRecords` and lifecycle flags for callers using the queue seam directly. Log sinks
+report `SinkStats` with `accepted`, `exportedRecords`, `failedRecords`, `failedBatches`,
+`overflowDrops`, `shutdownDrops`, `pendingRecords`, `inFlightRecords`, `flushPending`,
+`shutdownRequested` and `stopped`; direct sinks report `overflowDrops`, `pendingRecords` and
+`inFlightRecords` as zero and increment `shutdownDrops` for post-shutdown submits.
 
-The worker exports a batch of at most `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` records when the batch
-size is reached, when the schedule delay expires (`OTEL_BSP_SCHEDULE_DELAY`, evaluated against
-the queue clock), when the delay is `0`, or when `flush`/`shutdown` is requested. Batches are
+The worker exports a batch of at most the sink or queue batch size when the batch size is
+reached, when the schedule delay expires (`OTEL_BSP_SCHEDULE_DELAY` for signal queues and
+env-selected sinks; `delivery.batchDelayMillis` for programmatic sinks, evaluated against the
+sink clock), when the delay is `0`, or when `flush`/`shutdown` is requested. Batches are
 sent as one exporter call; an OTLP exporter sends one `POST` per batch (including an empty
 batch only if an exporter is invoked directly with `[]`; queue workers only export nonempty
 batches). Console and file exporters write nothing for an empty batch.
@@ -458,13 +559,15 @@ batches). Console and file exporters write nothing for an empty batch.
 ### Flush and shutdown
 
 - `Telemetry.flush` flushes metrics through the meter provider (collect once, then flush the
-  metric queue), then flushes the active trace and log queues. A queue flush waits until all
-  records accepted up to the call have settled and no batch is in flight.
+  metric queue), then flushes the active trace queue and log path (`Logger.flush`: the legacy
+  log queue or every configured log sink in order). A queue or async sink flush waits until
+  all records accepted up to the call have settled and no batch is in flight.
 - `Telemetry.shutdown` stops the periodic metric worker (idempotently; performs one final
-  collection), then flushes the active trace, log and metric queues, then shuts down those
-  queues in canonical order. Queue shutdown drains queued records, stops the worker, and is
+  collection), then flushes the active trace, log and metric paths, then shuts down those
+  paths in canonical order (`Logger.shutdown` shuts down every configured log sink, or the
+  legacy log queue). Queue and sink shutdown drains queued records, stops the worker, and is
   idempotent; repeated `shutdown` returns without additional export. Records recorded after
-  shutdown are rejected by the queue (`shutdownDrops`) and are not exported.
+  shutdown are rejected by the queue or sink (`shutdownDrops`) and are not exported.
 
 ### Failure reporting and fan-out
 
@@ -477,15 +580,26 @@ default transport carry `operation = "transport"`; `Otel.Export.OtlpHttp` report
 `operation = "export"` while preserving details and status. Configuration refusals use
 `operation = "configure"` and are surfaced as install warnings when construction is refused.
 
-When several exporters are configured for one signal, the combined exporter attempts every
-exporter for the batch and reports the first error in configured list order; a failing
-exporter does not prevent later exporters from receiving the batch.
+When several exporters are configured for one signal in the single-queue path, the combined
+exporter attempts every exporter for the batch and reports the first error in configured list
+order; a failing exporter does not prevent later exporters from receiving the batch.
+
+In multi-sink log mode each `LogSink.create` sink normalizes writer exceptions and error
+results into `SinkError` (`operation`, `message`, `details`, optional `status`; writer
+exceptions become `operation = "export"` via `SinkError.ofException`), reports each failed
+batch once as a `SinkFailure` (`sink : String`, `error : SinkError`) through its
+`SinkFailureReporter` (default: one `otel log sink failure ...` line on stderr) and counts
+`failedBatches`/`failedRecords`; failed batches are not retried. A failing sink never
+prevents later sinks in configured order from receiving the same `LogRecord`, and the logger
+isolates exceptions thrown by custom `LogSink` closures (the logger catches them without
+reporting them itself).
 
 ### Inert handles and warnings
 
-With `OTEL_SDK_DISABLED=true`, or when every signal has no usable exporter, the bundle has
-inert handles: `tracer.isInert = true`, `tracer.startSpan` returns a non-recording
-`Span.inert`, the logger has no queue (`Logger.noop`), and the meter is an inert no-op meter
+With `OTEL_SDK_DISABLED=true`, or when every signal has no usable exporter or enabled sink,
+the bundle has inert handles: `tracer.isInert = true`, `tracer.startSpan` returns a
+non-recording `Span.inert`, the logger is inert (`Logger.noop`, or a multi-sink logger whose
+sink list contains only disabled handles), and the meter is an inert no-op meter
 (`Meter.inert`). Recording calls are no-ops, `flush`/`shutdown` perform no requests, and the
 bundle reports `sdkDisabled` or the single grouped `noExporter` warning as described above.
 
@@ -699,6 +813,26 @@ recorded data.
   1..24; `Severity.number` and `Severity.text` define the numeric and uppercase text forms),
   body as an `Otel.Value`, attributes, time and observed time from the injected clock, and
   the optional span context.
+- `Logger` and `LoggerTarget` carry `sinks : List LogSink := []`. When the resolved target has
+  sinks, `Logger.log` filters them with `LogSink.accepts severity.number` (`sink.enabled &&
+  severityNumber >= sink.minSeverityNumber`) before reading the clock; if none accept, it
+  returns without a clock read, record construction, formatting, enqueue or stats change. If
+  at least one accepts, it builds one `LogRecord` once (timestamps follow the same explicit
+  versus clock rules) and delivers it to each accepted sink in configured order through that
+  sink's `submit`, isolating per-sink failures. `Logger.logSync` runs the same resolution and
+  filtering but calls `submitSync`; `Logger.fatal` is `Logger.logSync` at fatal severity (21).
+  For an async sink, `submitSync` first flushes pending queued records and then writes the
+  record directly, so queued records precede the synchronous record. With no configured sinks,
+  `Logger.log`, `Logger.logSync` and `Logger.fatal` use the legacy queue enqueue path
+  unchanged, and a logger with neither queue nor sinks performs no work.
+- `Logger.flush` flushes every configured sink in order (or the legacy queue), `Logger.shutdown`
+  shuts down every configured sink in order (or the legacy queue), and `Logger.sinkStats`
+  returns each configured sink's name and `SinkStats` snapshot in configured order (empty when
+  no sinks are configured). `LoggerProvider.withSinks resource sinks clock` builds a
+  `LoggerProvider` with `queue := none` and those sinks, and `Logger.dynamicWith` preserves
+  the resolved target's sinks. `LogSink.create` builds an async or direct sink from a
+  `List LogRecord → IO (Except SinkError Unit)` writer, and `LogSink.disabled name
+  minSeverityNumber` builds an inert no-op handle; both default `minSeverityNumber := 0`.
 - When a log carries a `spanContext`, its payload includes `traceId`, `spanId` and `flags`
   matching the span context; omit it for uncorrelated logs. To correlate an ambient LeanIn
   span, pass `← Otel.LeanIn.activeSpanContext` as shown above.
@@ -741,7 +875,9 @@ attributes `[]`).
   retried automatically.
 - **No persistent queue:** queues are in-memory and bounded; records not flushed or shut down
   before the process exits are lost. Overflow and post-shutdown drops are counted on the
-  queue (`overflowDrops`, `shutdownDrops`), not spooled to disk.
+  queue (`overflowDrops`, `shutdownDrops`) or on each log sink in `SinkStats`, not spooled to
+  disk. Direct sinks write synchronously on the caller's thread, so a slow direct writer
+  blocks the logging call.
 - **File rotation locking:** file exporters serialize writes within one process using a
   process-wide mutex, so lines from multiple exporter instances in the same process do not
   interleave and same-process rotations do not race. Separate processes targeting the same
@@ -754,9 +890,10 @@ attributes `[]`).
 - **Ambient capture:** plain `Task.Async` has no failure channel; error status/exception
   recording covers typed `.error` results in `Task.EAsync`, synchronous `IO.Error` raises
   escaping the wrapper step, and the service handler's completion/failure callbacks.
-- **Tests:** tests are deterministic and use fake transports, in-memory sinks, `ManualClock`
-  and a loopback `127.0.0.1` HTTP collector fixture; they never contact an external network
-  or rely on external filesystem state.
+- **Tests:** tests are deterministic and use fake transports, in-memory sinks, writer
+  callbacks, temporary directories cleaned by the test, `ManualClock` and a loopback
+  `127.0.0.1` HTTP collector fixture; they never contact an external network or rely on
+  external filesystem state.
 
 ## Tests
 
@@ -813,7 +950,18 @@ in `test/OtelTest.lean`: `foundation`, `conventions`, `export`, `testing`, `otlp
   trace/span id draws and captured warnings/failures. It covers bundle composition, disabled
   mode, empty endpoints, signal-specific and generic endpoint enablement, unsupported
   protocols, explicit exporter lists (including flat and refused file), resource attributes,
-  flush and shutdown, and post-shutdown rejection.
+  flush and shutdown, and post-shutdown rejection. It also covers env-selected and
+  programmatic sink coexistence, disabled/invalid `Config.logSinks` entries,
+  `Options.extraLogSinks`, failure bridging to `Options.errorReporter`, sink stats/drops,
+  `Telemetry.flush`/`shutdown` drain and idempotence, programmatic OTLP `http/protobuf` sinks,
+  and legacy single-queue preservation.
+- `test/OtelTest/Log.lean` adds multi-sink logger coverage: sink creation, disabled handling,
+  per-sink threshold pre-filtering before clock reads, fan-out with failure isolation and
+  reporting, async/direct delivery, drop and lifecycle stats, `Logger.logSync`/`fatal`,
+  `flush`/`shutdown` and dynamic sink resolution. `test/OtelTest/Console.lean` covers the
+  built-in stdout/stderr/OTLP sinks (formats, thresholds, refusals, disabled no-work and
+  lossless OTLP payloads), and `test/OtelTest/File.lean` covers the built-in rotating file
+  sink (rotation, refusals, disabled no-work and export failure).
 - `test/OtelTest/Global.lean` covers the global telemetry slot and dynamic handles: late-bound
   resolution, explicit handle precedence over the slot, the metrics creation-before-install
   contract, and zero clock reads, formatting and enqueue on disabled dynamic and inert paths.

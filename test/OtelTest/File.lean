@@ -4,6 +4,7 @@ import Otel.Config
 import Otel.Export
 import Otel.Export.Flat
 import Otel.Export.File
+import Otel.Log.Provider
 
 namespace OtelTest
 
@@ -22,6 +23,29 @@ private def errText (e : Otel.ExportError) : String :=
 
 private def jsonl (lines : List String) : String :=
   String.join (lines.map (fun l => l ++ "\n"))
+
+private def flbAwait {α : Type} (t : Task α) (timeoutMs : Nat := 3000) : IO (Option α) := do
+  let mut waited := 0
+  while !(← IO.hasFinished t) && waited < timeoutMs do
+    IO.sleep 5
+    waited := waited + 5
+  if ← IO.hasFinished t then
+    pure (some t.get)
+  else
+    pure none
+
+private def flbRunBounded {α : Type} (act : IO α) (timeoutMs : Nat := 3000) :
+    IO (Option α) := do
+  let t ← IO.asTask act
+  match ← flbAwait t timeoutMs with
+  | some (Except.ok a) => pure (some a)
+  | some (Except.error _) => pure none
+  | none => pure none
+
+private def fileSinkConfig (path : String) (maxSizeBytes : Nat := 1000)
+    (maxSegments : Nat := 3) : Otel.Config :=
+  { console := { format := .flat }
+    file := { path := path, maxSizeBytes := maxSizeBytes, maxSegments := maxSegments } }
 
 private def fileConfig (path : String) (maxSizeBytes : Nat := 1000)
     (maxSegments : Nat := 3) : Otel.Config :=
@@ -360,6 +384,443 @@ private def checkFl5 (h : Harness) : IO Unit := do
   finally
     cleanRoot root
 
+private def checkFl6Refusals (h : Harness) : IO Unit := do
+  let root : System.FilePath := ".tmp-file-fl6-refuse"
+  cleanRoot root
+  try
+    let active := root / "refuse.log"
+    let checkRefusal (label : String) (cfg : Otel.Config) : IO Unit := do
+      match ← Otel.Log.fileSink cfg (delivery := .direct) with
+      | Except.ok _ => check h label false "construction returned Ok"
+      | Except.error e =>
+          checkEq h s!"{label} operation is configure" e.operation "configure"
+          checkEq h s!"{label} status is none" e.status (none : Option Nat)
+          checkEq h s!"{label} details are empty" e.details ""
+          check h s!"{label} message names refusal"
+            (e.message.contains "refused") s!"message was '{e.message}'"
+    checkRefusal "FL6 file sink refuses pretty format"
+      { console := { format := .pretty }
+        file := { path := active.toString, maxSizeBytes := 1000, maxSegments := 3 } }
+    checkRefusal "FL6 file sink refuses otlp format"
+      { console := { format := .otlp }
+        file := { path := active.toString, maxSizeBytes := 1000, maxSegments := 3 } }
+    checkRefusal "FL6 file sink refuses empty path" (fileSinkConfig "" 1000 3)
+    checkRefusal "FL6 file sink refuses zero maxSizeBytes"
+      (fileSinkConfig active.toString 0 3)
+    checkRefusal "FL6 file sink refuses zero maxSegments"
+      (fileSinkConfig active.toString 1000 0)
+    check h "FL6 refusals create no path" !(← active.pathExists)
+    check h "FL6 refusals create no parent" !(← root.pathExists)
+    match ← Otel.Log.fileSink
+        { console := { format := .pretty }, file := { path := active.toString } }
+        (enabled := false) with
+    | Except.error e => check h "FL6 disabled file sink constructs" false (errText e)
+    | Except.ok sink =>
+        check h "FL6 disabled file sink is disabled" (!sink.enabled)
+        checkEq h "FL6 disabled file sink keeps name" sink.name "file"
+        checkEq h "FL6 disabled file sink accepts no severity"
+          (sink.accepts 0, sink.accepts 24) (false, false)
+        sink.submit (rotLog 1)
+        sink.submitSync (rotLog 1)
+        sink.flush
+        sink.shutdown
+        let st ← sink.stats
+        checkEq h "FL6 disabled file sink leaves stats zero"
+          (st.accepted, st.exportedRecords, st.failedRecords, st.pendingRecords,
+            st.shutdownRequested, st.stopped)
+          (0, 0, 0, 0, false, false)
+    check h "FL6 disabled file sink creates no path" !(← active.pathExists)
+    match ← Otel.Log.fileSink (fileSinkConfig "" 1000 3) (enabled := false) with
+    | Except.error e =>
+        check h "FL6 disabled empty-path file sink constructs" false (errText e)
+    | Except.ok sink =>
+        check h "FL6 disabled empty-path file sink is disabled" (!sink.enabled)
+  finally
+    cleanRoot root
+
+private def checkFl6Rotation (h : Harness) : IO Unit := do
+  let root : System.FilePath := ".tmp-file-fl6-rot"
+  cleanRoot root
+  try
+    let active := root / "rot.log"
+    let allLines := [
+      rotGolden1, rotGolden2, rotGolden3, rotGolden4, rotGolden5, rotGolden6, rotGolden7 ]
+    let lengths := allLines.map (fun l => (l ++ "\n").toUTF8.size)
+    let lineLen := lengths.head!
+    check h "FL6 fixture lines have equal byte length"
+      (lengths.all (fun n => n == lineLen))
+    let maxSizeBytes := 2 * lineLen
+    match ← Otel.Log.fileSink (fileSinkConfig active.toString maxSizeBytes 3)
+        (delivery := .direct) with
+    | Except.error e =>
+        check h "FL6 rotating file sink constructs" false (errText e)
+    | Except.ok sink =>
+        checkEq h "FL6 rotating file sink name" sink.name "file"
+        check h "FL6 rotating file sink enabled" sink.enabled
+        let expectedStates : List (String × Option String × Option String) := [
+          (by exact rotGolden1 ++ "\n", none, none),
+          (by exact rotGolden1 ++ "\n" ++ rotGolden2 ++ "\n", none, none),
+          (by exact rotGolden3 ++ "\n",
+            some (rotGolden1 ++ "\n" ++ rotGolden2 ++ "\n"), none),
+          (by exact rotGolden3 ++ "\n" ++ rotGolden4 ++ "\n",
+            some (rotGolden1 ++ "\n" ++ rotGolden2 ++ "\n"), none),
+          (by exact rotGolden5 ++ "\n",
+            some (rotGolden3 ++ "\n" ++ rotGolden4 ++ "\n"),
+            some (rotGolden1 ++ "\n" ++ rotGolden2 ++ "\n")),
+          (by exact rotGolden5 ++ "\n" ++ rotGolden6 ++ "\n",
+            some (rotGolden3 ++ "\n" ++ rotGolden4 ++ "\n"),
+            some (rotGolden1 ++ "\n" ++ rotGolden2 ++ "\n")),
+          (by exact rotGolden7 ++ "\n",
+            some (rotGolden5 ++ "\n" ++ rotGolden6 ++ "\n"),
+            some (rotGolden3 ++ "\n" ++ rotGolden4 ++ "\n"))
+        ]
+        for idx in List.range 7 do
+          let i := idx + 1
+          sink.submit (rotLog i)
+          match expectedStates[idx]? with
+          | none => pure ()
+          | some (expActive, expSeg1, expSeg2) =>
+              let gotActive ← readIfPresent? active
+              let gotSeg1 ← readIfPresent? (System.FilePath.mk s!"{active}.1")
+              let gotSeg2 ← readIfPresent? (System.FilePath.mk s!"{active}.2")
+              let gotSeg3 ← readIfPresent? (System.FilePath.mk s!"{active}.3")
+              checkEq h s!"FL6 step {i} active content" gotActive (some expActive)
+              checkEq h s!"FL6 step {i} segment 1 content" gotSeg1 expSeg1
+              checkEq h s!"FL6 step {i} segment 2 content" gotSeg2 expSeg2
+              checkEq h s!"FL6 step {i} has no segment 3" gotSeg3 (none : Option String)
+              let count := (if gotActive.isSome then 1 else 0) +
+                (if gotSeg1.isSome then 1 else 0) +
+                (if gotSeg2.isSome then 1 else 0) +
+                (if gotSeg3.isSome then 1 else 0)
+              check h s!"FL6 step {i} total segments at most maxSegments"
+                (count <= 3) s!"count was {count}"
+        let st ← sink.stats
+        checkEq h "FL6 rotating file sink stats count exported records"
+          (st.accepted, st.exportedRecords, st.failedRecords, st.pendingRecords,
+            st.overflowDrops, st.shutdownDrops)
+          (7, 7, 0, 0, 0, 0)
+        sink.shutdown
+  finally
+    cleanRoot root
+
+private def checkFl6LoggerAsync (h : Harness) : IO Unit := do
+  let root : System.FilePath := ".tmp-file-fl6-async"
+  cleanRoot root
+  try
+    let active := root / "nested" / "logs.jsonl"
+    match ← Otel.Log.fileSink (fileSinkConfig active.toString 100000 3)
+        (minSeverityNumber := 9)
+        (delivery := .async (capacity := 16) (batchSize := 8) (batchDelayMillis := 0))
+        (clock := Otel.Clock.fixed 5) with
+    | Except.error e => check h "FL6 async file sink constructs" false (errText e)
+    | Except.ok sink =>
+        let resource : Otel.Resource :=
+          { attributes := [("service.name", Otel.Value.string "file-async-svc")] }
+        let scope : Otel.Scope := { name := "file.async.scope", version := "1.0" }
+        let provider := Otel.LoggerProvider.withSinks resource [sink] (Otel.Clock.fixed 5)
+        let logger := provider.logger scope
+        try
+          Otel.Logger.info logger (Otel.Value.string "first") [("n", Otel.Value.int 1)]
+          Otel.Logger.debug logger (Otel.Value.string "below-threshold")
+          Otel.Logger.warn logger (Otel.Value.string "second") [("n", Otel.Value.int 2)]
+          let flushed ← flbRunBounded (Otel.Logger.flush logger) 3000
+          check h "FL6 async file sink flush completes within timeout" flushed.isSome
+          let infoRec : Otel.LogRecord :=
+            { timeUnixNano := 5
+              observedTimeUnixNano := 5
+              severityNumber := 9
+              severityText := "INFO"
+              body := Otel.Value.string "first"
+              attributes := [("n", Otel.Value.int 1)]
+              resource := resource
+              scope := scope }
+          let warnRec : Otel.LogRecord :=
+            { infoRec with
+              severityNumber := 13
+              severityText := "WARN"
+              body := Otel.Value.string "second"
+              attributes := [("n", Otel.Value.int 2)] }
+          let expected := jsonl (Otel.Export.Flat.logRows [infoRec, warnRec])
+          checkEq h "FL6 async file sink creates parents and writes flat JSONL in order"
+            (← readIfPresent? active) (some expected)
+          let stats ← Otel.Logger.sinkStats logger
+          checkEq h "FL6 async file sink filters below threshold and counts exported"
+            (stats.map (fun e => (e.1, e.2.accepted, e.2.exportedRecords, e.2.failedRecords)))
+            [("file", 2, 2, 0)]
+        finally
+          let _ ← flbRunBounded (Otel.Logger.shutdown logger) 3000
+          pure ()
+  finally
+    cleanRoot root
+
+private def checkFl6Failure (h : Harness) : IO Unit := do
+  let root : System.FilePath := ".tmp-file-fl6-fail"
+  cleanRoot root
+  try
+    let targetDir := root / "target"
+    IO.FS.createDirAll targetDir
+    let failures ← IO.mkRef ([] : List Otel.SinkFailure)
+    match ← Otel.Log.fileSink (fileSinkConfig targetDir.toString 1000 3)
+        (delivery := .direct)
+        (reporter := fun f => failures.modify (fun xs => xs ++ [f])) with
+    | Except.error e => check h "FL6 failure file sink constructs" false (errText e)
+    | Except.ok sink =>
+        sink.submit (rotLog 1)
+        let fs ← failures.get
+        checkEq h "FL6 file write failure reports one SinkFailure" fs.length 1
+        match fs with
+        | [failure] =>
+            checkEq h "FL6 file failure names file sink" failure.sink "file"
+            checkEq h "FL6 file failure operation is export" failure.error.operation "export"
+            check h "FL6 file failure message names file logs export and path"
+              (failure.error.message.contains "file logs export failed" &&
+                failure.error.message.contains targetDir.toString)
+              s!"message was '{failure.error.message}'"
+            check h "FL6 file failure details carry IO error"
+              (failure.error.details.contains "not a regular file")
+              s!"details was '{failure.error.details}'"
+        | _ => pure ()
+        let st ← sink.stats
+        checkEq h "FL6 file failure stats count failed record and batch"
+          (st.accepted, st.exportedRecords, st.failedRecords, st.failedBatches)
+          (1, 0, 1, 1)
+  finally
+    cleanRoot root
+
+private def checkFl6 (h : Harness) : IO Unit := do
+  checkFl6Refusals h
+  checkFl6Rotation h
+  checkFl6LoggerAsync h
+  checkFl6Failure h
+
+private def checkLsb2Rotation (h : Harness) : IO Unit := do
+  let root : System.FilePath := ".tmp-file-lsb2-rot"
+  cleanRoot root
+  try
+    let active := root / "rot.log"
+    let allLines := [
+      rotGolden1, rotGolden2, rotGolden3, rotGolden4, rotGolden5, rotGolden6, rotGolden7 ]
+    let lengths := allLines.map (fun l => (l ++ "\n").toUTF8.size)
+    let lineLen := lengths.head!
+    check h "LSB2 rotation fixture lines have equal byte length"
+      (lengths.all (fun n => n == lineLen))
+    let maxSizeBytes := 2 * lineLen
+    match ← Otel.Log.fileSink (fileSinkConfig active.toString maxSizeBytes 3)
+        (delivery := .direct) with
+    | Except.error e =>
+        check h "LSB2 rotating file sink constructs" false (errText e)
+    | Except.ok sink =>
+        checkEq h "LSB2 rotating file sink name" sink.name "file"
+        check h "LSB2 rotating file sink enabled" sink.enabled
+        let expectedStates : List (String × Option String × Option String) := [
+          (by exact rotGolden1 ++ "\n", none, none),
+          (by exact rotGolden1 ++ "\n" ++ rotGolden2 ++ "\n", none, none),
+          (by exact rotGolden3 ++ "\n",
+            some (rotGolden1 ++ "\n" ++ rotGolden2 ++ "\n"), none),
+          (by exact rotGolden3 ++ "\n" ++ rotGolden4 ++ "\n",
+            some (rotGolden1 ++ "\n" ++ rotGolden2 ++ "\n"), none),
+          (by exact rotGolden5 ++ "\n",
+            some (rotGolden3 ++ "\n" ++ rotGolden4 ++ "\n"),
+            some (rotGolden1 ++ "\n" ++ rotGolden2 ++ "\n")),
+          (by exact rotGolden5 ++ "\n" ++ rotGolden6 ++ "\n",
+            some (rotGolden3 ++ "\n" ++ rotGolden4 ++ "\n"),
+            some (rotGolden1 ++ "\n" ++ rotGolden2 ++ "\n")),
+          (by exact rotGolden7 ++ "\n",
+            some (rotGolden5 ++ "\n" ++ rotGolden6 ++ "\n"),
+            some (rotGolden3 ++ "\n" ++ rotGolden4 ++ "\n"))
+        ]
+        for idx in List.range 7 do
+          let i := idx + 1
+          sink.submit (rotLog i)
+          match expectedStates[idx]? with
+          | none => pure ()
+          | some (expActive, expSeg1, expSeg2) =>
+              let gotActive ← readIfPresent? active
+              let gotSeg1 ← readIfPresent? (System.FilePath.mk s!"{active}.1")
+              let gotSeg2 ← readIfPresent? (System.FilePath.mk s!"{active}.2")
+              let gotSeg3 ← readIfPresent? (System.FilePath.mk s!"{active}.3")
+              checkEq h s!"LSB2 step {i} active content" gotActive (some expActive)
+              checkEq h s!"LSB2 step {i} segment 1 content" gotSeg1 expSeg1
+              checkEq h s!"LSB2 step {i} segment 2 content" gotSeg2 expSeg2
+              checkEq h s!"LSB2 step {i} has no segment 3" gotSeg3 (none : Option String)
+              let count := (if gotActive.isSome then 1 else 0) +
+                (if gotSeg1.isSome then 1 else 0) +
+                (if gotSeg2.isSome then 1 else 0) +
+                (if gotSeg3.isSome then 1 else 0)
+              check h s!"LSB2 step {i} total segments at most maxSegments"
+                (count <= 3) s!"count was {count}"
+        let st ← sink.stats
+        checkEq h "LSB2 rotation stats count accepted and exported records"
+          (st.accepted, st.exportedRecords, st.failedRecords, st.pendingRecords,
+            st.overflowDrops, st.shutdownDrops)
+          (7, 7, 0, 0, 0, 0)
+        sink.shutdown
+  finally
+    cleanRoot root
+
+private def checkLsb2Async (h : Harness) : IO Unit := do
+  let root : System.FilePath := ".tmp-file-lsb2-async"
+  cleanRoot root
+  try
+    let active := root / "nested" / "logs.jsonl"
+    match ← Otel.Log.fileSink (fileSinkConfig active.toString 100000 3)
+        (minSeverityNumber := 9)
+        (delivery := .async (capacity := 16) (batchSize := 8) (batchDelayMillis := 0))
+        (clock := Otel.Clock.fixed 5) with
+    | Except.error e => check h "LSB2 async file sink constructs" false (errText e)
+    | Except.ok sink =>
+        let resource : Otel.Resource :=
+          { attributes := [("service.name", Otel.Value.string "lsb2-svc")] }
+        let scope : Otel.Scope := { name := "lsb2.scope", version := "1.0" }
+        let provider := Otel.LoggerProvider.withSinks resource [sink] (Otel.Clock.fixed 5)
+        let logger := provider.logger scope
+        try
+          Otel.Logger.info logger (Otel.Value.string "first") [("n", Otel.Value.int 1)]
+          Otel.Logger.debug logger (Otel.Value.string "below-threshold")
+          Otel.Logger.warn logger (Otel.Value.string "second") [("n", Otel.Value.int 2)]
+          let flushed ← flbRunBounded (Otel.Logger.flush logger) 3000
+          check h "LSB2 async file sink flush completes within bound" flushed.isSome
+          let infoRec : Otel.LogRecord :=
+            { timeUnixNano := 5
+              observedTimeUnixNano := 5
+              severityNumber := 9
+              severityText := "INFO"
+              body := Otel.Value.string "first"
+              attributes := [("n", Otel.Value.int 1)]
+              resource := resource
+              scope := scope }
+          let warnRec : Otel.LogRecord :=
+            { infoRec with
+              severityNumber := 13
+              severityText := "WARN"
+              body := Otel.Value.string "second"
+              attributes := [("n", Otel.Value.int 2)] }
+          let expected := jsonl (Otel.Export.Flat.logRows [infoRec, warnRec])
+          check h "LSB2 async file sink creates missing parents" (← active.pathExists)
+          let content ← readIfPresent? active
+          checkEq h "LSB2 async file sink writes flat JSONL for accepted records in order"
+            content (some expected)
+          check h "LSB2 async file sink omits below-threshold debug record"
+            (match content with
+             | some c => !c.contains "below-threshold"
+             | none => false)
+            "below-threshold record was written or file missing"
+          let stats ← Otel.Logger.sinkStats logger
+          checkEq h "LSB2 async file sink stats count accepted and exported records"
+            (stats.map (fun e => (e.1, e.2.accepted, e.2.exportedRecords,
+              e.2.failedRecords)))
+            [("file", 2, 2, 0)]
+        finally
+          let _ ← flbRunBounded (Otel.Logger.shutdown logger) 3000
+          pure ()
+  finally
+    cleanRoot root
+
+private def checkLsb2Refusals (h : Harness) : IO Unit := do
+  let root : System.FilePath := ".tmp-file-lsb2-refuse"
+  cleanRoot root
+  try
+    let active := root / "nested" / "refuse.log"
+    let checkRefusal (label expectedFragment : String) (cfg : Otel.Config) : IO Unit := do
+      match ← Otel.Log.fileSink cfg (delivery := .direct) with
+      | Except.ok _ => check h label false "construction returned Ok"
+      | Except.error e =>
+          checkEq h s!"{label} operation is configure" e.operation "configure"
+          checkEq h s!"{label} status is none" e.status (none : Option Nat)
+          checkEq h s!"{label} details are empty" e.details ""
+          check h s!"{label} message names refusal"
+            (e.message.contains "refused") s!"message was '{e.message}'"
+          check h s!"{label} message names {expectedFragment}"
+            (e.message.contains expectedFragment) s!"message was '{e.message}'"
+    checkRefusal "LSB2 file refuses pretty format" "pretty"
+      { console := { format := .pretty }
+        file := { path := active.toString, maxSizeBytes := 1000, maxSegments := 3 } }
+    checkRefusal "LSB2 file refuses otlp format" "otlp"
+      { console := { format := .otlp }
+        file := { path := active.toString, maxSizeBytes := 1000, maxSegments := 3 } }
+    checkRefusal "LSB2 file refuses empty path" "path"
+      (fileSinkConfig "" 1000 3)
+    checkRefusal "LSB2 file refuses zero maxSizeBytes" "maxSizeBytes"
+      (fileSinkConfig active.toString 0 3)
+    checkRefusal "LSB2 file refuses zero maxSegments" "maxSegments"
+      (fileSinkConfig active.toString 1000 0)
+    check h "LSB2 file refusals create no path" !(← active.pathExists)
+    check h "LSB2 file refusals create no parent" !(← (root / "nested").pathExists)
+    match ← Otel.Log.fileSink
+        { console := { format := .pretty }
+          file := { path := active.toString, maxSizeBytes := 0, maxSegments := 0 } }
+        (enabled := false) with
+    | Except.error e =>
+        check h "LSB2 disabled invalid file sink constructs" false (errText e)
+    | Except.ok sink =>
+        check h "LSB2 disabled file sink is disabled" (!sink.enabled)
+        checkEq h "LSB2 disabled file sink keeps name" sink.name "file"
+        check h "LSB2 disabled file sink accepts no severity 0..24"
+          ((List.range 25).all (fun n => !(sink.accepts n)))
+          "a disabled sink accepted a severity"
+        sink.submit (rotLog 1)
+        sink.submitSync (rotLog 1)
+        sink.flush
+        sink.shutdown
+        let st ← sink.stats
+        checkEq h "LSB2 disabled file sink leaves all stats zero"
+          (st.accepted, st.exportedRecords, st.failedRecords, st.pendingRecords,
+            st.failedBatches, st.overflowDrops, st.shutdownDrops,
+            st.shutdownRequested, st.stopped)
+          (0, 0, 0, 0, 0, 0, 0, false, false)
+    match ← Otel.Log.fileSink (fileSinkConfig "" 1000 3) (enabled := false) with
+    | Except.error e =>
+        check h "LSB2 disabled empty-path file sink constructs" false (errText e)
+    | Except.ok sink =>
+        check h "LSB2 disabled empty-path file sink is disabled" (!sink.enabled)
+        checkEq h "LSB2 disabled empty-path file sink keeps name" sink.name "file"
+    check h "LSB2 disabled invalid file sink creates no path" !(← active.pathExists)
+    check h "LSB2 disabled invalid file sink creates no parent"
+      !(← (root / "nested").pathExists)
+  finally
+    cleanRoot root
+
+private def checkLsb2Failure (h : Harness) : IO Unit := do
+  let root : System.FilePath := ".tmp-file-lsb2-fail"
+  cleanRoot root
+  try
+    let targetDir := root / "target"
+    IO.FS.createDirAll targetDir
+    let failures ← IO.mkRef ([] : List Otel.SinkFailure)
+    match ← Otel.Log.fileSink (fileSinkConfig targetDir.toString 1000 3)
+        (delivery := .direct)
+        (reporter := fun f => failures.modify (fun xs => xs ++ [f])) with
+    | Except.error e => check h "LSB2 failure file sink constructs" false (errText e)
+    | Except.ok sink =>
+        sink.submit (rotLog 1)
+        let fs ← failures.get
+        checkEq h "LSB2 directory target reports one SinkFailure" fs.length 1
+        match fs with
+        | [failure] =>
+            checkEq h "LSB2 directory failure names file sink" failure.sink "file"
+            checkEq h "LSB2 directory failure operation is export"
+              failure.error.operation "export"
+            check h "LSB2 directory failure message names file logs export and path"
+              (failure.error.message.contains "file logs export failed" &&
+                failure.error.message.contains targetDir.toString)
+              s!"message was '{failure.error.message}'"
+            check h "LSB2 directory failure details carry IO error"
+              (failure.error.details.contains "not a regular file")
+              s!"details was '{failure.error.details}'"
+        | _ => pure ()
+        let st ← sink.stats
+        checkEq h "LSB2 directory failure stats count failed record and batch"
+          (st.accepted, st.exportedRecords, st.failedRecords, st.failedBatches)
+          (1, 0, 1, 1)
+  finally
+    cleanRoot root
+
+private def checkLsb2 (h : Harness) : IO Unit := do
+  checkLsb2Rotation h
+  checkLsb2Async h
+  checkLsb2Refusals h
+  checkLsb2Failure h
+
 def checkFile (h : Harness) : IO Unit := do
   -- FL1: construction refusals and empty-batch no-op.
   let root1 : System.FilePath := ".tmp-file-fl1"
@@ -389,5 +850,8 @@ def checkFile (h : Harness) : IO Unit := do
   checkFl3 h
   checkFl4 h
   checkFl5 h
+  checkFl6 h
+  checkLsb2 h
+
 
 end OtelTest

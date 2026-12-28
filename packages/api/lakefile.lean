@@ -21,6 +21,7 @@ lean_lib Otel.LeanIn where
     .one `Otel.Metrics,
     .one `Otel.Observer,
     .one `Otel.Queue,
+    .one `Otel.Sink,
     .one `Otel.Span,
     .one `Otel.Telemetry,
     .one `Otel.TraceContext,
