@@ -2,6 +2,7 @@ import OtelTest.Foundation
 import OtelTest.Conventions
 import OtelTest.Export
 import OtelTest.Testing
+import OtelTest.Otlp
 
 open OtelTest
 
@@ -10,5 +11,6 @@ def main : IO UInt32 :=
     ("foundation", checkFoundation),
     ("conventions", checkConventions),
     ("export", checkExport),
-    ("testing", checkTesting)
+    ("testing", checkTesting),
+    ("otlp", checkOtlp)
   ]
