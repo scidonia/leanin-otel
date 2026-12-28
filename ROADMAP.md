@@ -49,6 +49,9 @@ The 0.1 and 0.2 deliveries remain in git history.
 - X1 shares `Otel/Export/OtlpHttp.lean` with B1 (amendment revision 2) to add the
   `Protocol.grpc` refusal arm required by the shared protocol type; the concurrent edits are
   advisory and resolved by the conductor if textual glue is needed.
+- X2 shares `Otel/Export/Backend.lean` with X1 (amendment revision 3) and widens
+  `OtlpBackend.start` to `Config → IO (Except ExportError OtlpBackendSession)` so gRPC client
+  startup can run in IO; the backend seam tests move with that signature.
 
 ## Kickoff parameters
 
@@ -92,6 +95,62 @@ gate `nix develop -c lake build && nix develop -c lake test`.
             "test/OtelTest/Backend.lean",
             "test/OtelTest/Log.lean",
             "test/OtelTest.lean"
+          ],
+          "basis": "shared-surface"
+        }
+      ]
+    },
+    {
+      "revision": 3,
+      "source": "#proposal",
+      "reason": "X2 must widen OtlpBackend.start to IO (Except ExportError OtlpBackendSession) so gRPC client startup can run in IO, and update the backend tests accordingly",
+      "changes": [
+        {
+          "item": "X2",
+          "field": "ownedPaths",
+          "kind": "ownership",
+          "from": [
+            "packages/otlp",
+            "packages/grpc",
+            "Otel/Otlp.lean",
+            "Otel/Otlp",
+            "Otel/Export/Http.lean",
+            "Otel/Export/Http",
+            "Otel/Export/Transport.lean",
+            "Otel/Export/OtlpHttp.lean",
+            "Otel/Export/OtlpHttpBackend.lean",
+            "Otel/Log/Provider.lean",
+            "Otel/Config.lean",
+            "Otel/Install.lean",
+            "lakefile.lean",
+            "lake-manifest.json",
+            "test/lakefile.toml",
+            "test/lake-manifest.json",
+            "test/OtelTest",
+            "tests/http",
+            "tests/http.contract.md"
+          ],
+          "to": [
+            "packages/otlp",
+            "packages/grpc",
+            "Otel/Otlp.lean",
+            "Otel/Otlp",
+            "Otel/Export/Http.lean",
+            "Otel/Export/Http",
+            "Otel/Export/Transport.lean",
+            "Otel/Export/OtlpHttp.lean",
+            "Otel/Export/OtlpHttpBackend.lean",
+            "Otel/Export/Backend.lean",
+            "Otel/Log/Provider.lean",
+            "Otel/Config.lean",
+            "Otel/Install.lean",
+            "lakefile.lean",
+            "lake-manifest.json",
+            "test/lakefile.toml",
+            "test/lake-manifest.json",
+            "test/OtelTest",
+            "tests/http",
+            "tests/http.contract.md"
           ],
           "basis": "shared-surface"
         }
@@ -229,6 +288,7 @@ gate `nix develop -c lake build && nix develop -c lake test`.
         "Otel/Export/Transport.lean",
         "Otel/Export/OtlpHttp.lean",
         "Otel/Export/OtlpHttpBackend.lean",
+        "Otel/Export/Backend.lean",
         "Otel/Log/Provider.lean",
         "Otel/Config.lean",
         "Otel/Install.lean",
