@@ -169,8 +169,31 @@ private def lineImports (content : String) : List String :=
     | none => []
     | some m => [m]
 
-private def isForbiddenImport (m : String) : Bool :=
-  m == "Lean" || m.startsWith "Lean." || m == "LeanIn" || m.startsWith "LeanIn."
+private def isCompilerImport (m : String) : Bool :=
+  m == "Lean" || m.startsWith "Lean."
+
+private def isLeanInImport (m : String) : Bool :=
+  m == "LeanIn" || m.startsWith "LeanIn."
+
+private def allowsLeanInImport (rel : String) : Bool :=
+  rel == "Otel/LeanIn.lean" || rel.startsWith "Otel/LeanIn/"
+
+private def isForbiddenImport (rel m : String) : Bool :=
+  isCompilerImport m || (isLeanInImport m && !allowsLeanInImport rel)
+
+private partial def collectLeanFiles (dir : System.FilePath) (relDir : String) :
+    IO (List (String × System.FilePath)) := do
+  let entries ← System.FilePath.readDir dir
+  let mut acc : List (String × System.FilePath) := []
+  for e in entries.toList do
+    let name := e.fileName
+    let rel := relDir ++ "/" ++ name
+    let path := dir / name
+    if ← System.FilePath.isDir path then
+      acc := acc ++ (← collectLeanFiles path rel)
+    else if name.endsWith ".lean" then
+      acc := acc ++ [(rel, path)]
+  pure acc
 
 /-! Foundation checks F1-F11. -/
 
@@ -550,12 +573,9 @@ private def checkF11 (h : Harness) : IO Unit := do
       check h "F11 production audit reads Otel.lean nonempty" (c.length > 0)
       scanned := scanned ++ [("Otel.lean", c)]
   let otelDir := root / "Otel"
-  let entries ← System.FilePath.readDir otelDir
-  let dirFiles := entries.toList.map (fun e => e.fileName)
-    |>.filter (fun n => n.endsWith ".lean")
-  for fileName in dirFiles do
-    let rel := "Otel/" ++ fileName
-    match ← readIfPresent? (otelDir / fileName) with
+  let nestedFiles ← collectLeanFiles otelDir "Otel"
+  for (rel, path) in nestedFiles do
+    match ← readIfPresent? path with
     | none =>
         check h s!"F11 production audit reads {rel} nonempty" false "missing file"
     | some c =>
@@ -567,7 +587,9 @@ private def checkF11 (h : Harness) : IO Unit := do
     "Otel/TraceContext.lean",
     "Otel/Clock.lean",
     "Otel/Data.lean",
-    "Otel/Conventions.lean"
+    "Otel/Conventions.lean",
+    "Otel/LeanIn.lean",
+    "Otel/LeanIn/Context.lean"
   ]
   let scannedNames := scanned.map (fun p => p.1)
   let missing := expectedFiles.filter (fun n => !(scannedNames.any (fun x => x == n)))
@@ -583,9 +605,16 @@ private def checkF11 (h : Harness) : IO Unit := do
     (hasImport "Otel.lean" "Otel.Value" &&
       hasImport "Otel.lean" "Otel.Conventions" &&
       hasImport "Otel/Clock.lean" "Std.Time")
-  let violations := imports.filter (fun p => isForbiddenImport p.2)
+  check h "F11 detector control: LeanIn import from a non-integration module is flagged"
+    (isForbiddenImport "Otel/Tracer.lean" "LeanIn.TraceContext")
+  check h "F11 detector control: compiler import in Otel/LeanIn.lean is flagged"
+    (isForbiddenImport "Otel/LeanIn.lean" "Lean.Compiler.LCNF.Basic")
+  check h "F11 detector control: LeanIn imports are allowed in integration modules"
+    (!isForbiddenImport "Otel/LeanIn.lean" "LeanIn.TraceContext" &&
+      !isForbiddenImport "Otel/LeanIn/Context.lean" "LeanIn.Task.Basic")
+  let violations := imports.filter (fun p => isForbiddenImport p.1 p.2)
   let rendered := violations.map (fun p => p.1 ++ ": " ++ p.2)
-  check h "F11 production modules import no Lean compiler-library or LeanIn modules"
+  check h "F11 production modules import no Lean compiler-library or forbidden LeanIn modules"
     violations.isEmpty (String.intercalate ", " rendered)
 
 def checkFoundation (h : Harness) : IO Unit := do
