@@ -32,6 +32,33 @@ private def shutdownQueueBounded (queue : Otel.ExportQueue Otel.MetricData) : IO
   let _ ← runBoundedM queue.shutdown 3000
   pure ()
 
+private def waitUntilBounded (cond : IO Bool) (timeoutMs : Nat := 3000) : IO Bool := do
+  let mut waited := 0
+  let mut satisfied ← cond
+  while !satisfied && waited < timeoutMs do
+    IO.sleep 5
+    waited := waited + 5
+    let next ← cond
+    satisfied := next
+  pure satisfied
+
+private def awaitTasksBounded {α : Type} (tasks : List (Task α)) (timeoutMs : Nat := 3000) :
+    IO (Option (List α)) := do
+  let mut waited := 0
+  let mut allDone := false
+  while !allDone && waited < timeoutMs do
+    allDone := true
+    for t in tasks do
+      if !(← IO.hasFinished t) then
+        allDone := false
+    if !allDone then
+      IO.sleep 5
+      waited := waited + 5
+  if allDone then
+    pure (some (tasks.map (fun t => t.get)))
+  else
+    pure none
+
 private def metricScope : Otel.Scope := { name := "metrics-test", version := "1.0" }
 
 private def metricResource : Otel.Resource :=
@@ -948,6 +975,376 @@ private def checkM7 (h : Harness) : IO Unit := do
     shutdownProviderBounded provider
     shutdownQueueBounded queue
 
+private def checkM9 (h : Harness) : IO Unit := do
+  let clock ← Otel.Testing.ManualClock.new 1000 0
+  let exporter ← Otel.Testing.InMemoryExporter.new (α := Otel.MetricData) "metrics-m9"
+  let queue ← Otel.ExportQueue.create .metrics exporter.exporter
+    { capacity := 64, batchSize := 1, batchDelayMillis := 0 }
+  let provider ← Otel.MeterProvider.create
+    { scope := metricScope, resource := metricResource, clock := clock.clock,
+      temporality := .cumulative, exportIntervalMs := 10, queue := some queue }
+  try
+    let counter ← provider.meter.counter "periodic_requests"
+      { description := "periodic requests", unit := "1" }
+    let a : Otel.Attributes := [("route", Otel.Value.string "/p")]
+    counter.addInt 3 a
+    clock.setUnixNanos 2000
+    clock.setMonoNanos 10_000_000
+    let exported ← waitUntilBounded (do
+      let records ← exporter.records
+      let batches ← exporter.batches
+      pure (!records.isEmpty && !batches.isEmpty)) 3000
+    let records1 ← exporter.records
+    let batches1 ← exporter.batches
+    let sum1Opt : Option Otel.SumData :=
+      match onlyMetric? records1 with
+      | some (.sum d) => some d
+      | _ => none
+    check h "M9 periodic worker exports recorded metric without explicit collect or flush"
+      (exported && records1.length == 1 && batches1.length == 1 &&
+       (match onlyMetric? records1, batches1 with
+        | some m, [batch] => batch == [m]
+        | _, _ => false))
+    check h "M9 periodic export batch holds one cumulative sum"
+      (match onlyMetric? records1 with
+       | some (.sum d) => d.monotonic && d.temporality == .cumulative
+       | _ => false)
+    check h "M9 periodic sum metadata matches instrument and provider"
+      (match sum1Opt with
+       | some d =>
+           d.name == "periodic_requests" &&
+           d.description == "periodic requests" && d.unit == "1" &&
+           d.monotonic == true && d.temporality == .cumulative &&
+           d.resource == metricResource && d.scope == metricScope
+       | none => false)
+    check h "M9 periodic point value attributes and timestamps are exact"
+      (match sum1Opt with
+       | some d =>
+           match d.points with
+           | [p] =>
+               p.attributes == a && p.value == Otel.MetricNumber.int 3 &&
+               p.startUnixNano == 1000 && p.timeUnixNano == 2000
+           | _ => false
+       | none => false)
+    counter.addInt 2 a
+    clock.setUnixNanos 2500
+    let shut1 ← runBoundedM provider.shutdown 3000
+    let shut2 ← runBoundedM provider.shutdown 3000
+    check h "M9 shutdown completes twice idempotently"
+      (shut1 == some () && shut2 == some ())
+    queue.flush
+    let records2 ← exporter.records
+    let batches2 ← exporter.batches
+    let sumAt (t : Nat) : List Otel.SumData :=
+      records2.filterMap fun m =>
+        match m with
+        | .sum d =>
+            if d.points.any (fun p => p.timeUnixNano == t) then some d else none
+        | _ => none
+    let periodicMetas := sumAt 2000
+    let shutdownMetas := sumAt 2500
+    let periodicOpt : Option Otel.SumData :=
+      match periodicMetas with | [d] => some d | _ => none
+    let shutdownOpt : Option Otel.SumData :=
+      match shutdownMetas with | [d] => some d | _ => none
+    check h "M9 shutdown final collect emits updated cumulative value at shutdown time"
+      (match shutdownOpt with
+       | some d =>
+           d.name == "periodic_requests" &&
+           d.description == "periodic requests" && d.unit == "1" &&
+           d.monotonic == true && d.temporality == .cumulative &&
+           d.resource == metricResource && d.scope == metricScope &&
+           (match d.points with
+            | [p] =>
+                p.attributes == a && p.value == Otel.MetricNumber.int 5 &&
+                p.startUnixNano == 1000 && p.timeUnixNano == 2500
+            | _ => false)
+       | none => false)
+    check h "M9 after queue flush two batches hold periodic and shutdown metrics"
+      (records2.length == 2 && batches2.length == 2 &&
+       batches2 == records2.map (fun m => [m]) &&
+       periodicMetas.length == 1 && shutdownMetas.length == 1 &&
+       records2.all (fun m =>
+         match m with
+         | .sum d =>
+             d.points.all (fun p =>
+               p.value == Otel.MetricNumber.int 3 ||
+               p.value == Otel.MetricNumber.int 5)
+         | _ => false) &&
+       (match periodicOpt with
+        | some d =>
+            d.name == "periodic_requests" &&
+            d.description == "periodic requests" && d.unit == "1" &&
+            d.monotonic == true && d.temporality == .cumulative &&
+            d.resource == metricResource && d.scope == metricScope &&
+            (match d.points with
+             | [p] =>
+                 p.attributes == a && p.value == Otel.MetricNumber.int 3 &&
+                 p.startUnixNano == 1000 && p.timeUnixNano == 2000
+             | _ => false)
+        | none => false))
+    clock.setMonoNanos 40_000_000
+    clock.setUnixNanos 3000
+    let appeared ← waitUntilBounded (do
+      let records ← exporter.records
+      let stats ← queue.stats
+      pure (records.length > 2 || stats.accepted > 2)) 200
+    let records3 ← exporter.records
+    let batches3 ← exporter.batches
+    let st3 ← queue.stats
+    let hasTime3000 (m : Otel.MetricData) : Bool :=
+      match m with
+      | .sum d => d.points.any (fun p => p.timeUnixNano == 3000)
+      | .gauge d => d.points.any (fun p => p.timeUnixNano == 3000)
+      | .histogram d => d.points.any (fun p => p.timeUnixNano == 3000)
+    check h "M9 shutdown stops further periodic export after clock advance"
+      (!appeared && records3.length == 2 && batches3.length == 2 &&
+       st3.accepted == 2 && st3.exportedRecords == 2 &&
+       !(records3.any hasTime3000))
+    check h "M9 periodic provider queue stats show two exports without drops"
+      (st3.accepted == 2 && st3.exportedRecords == 2 &&
+       st3.pendingRecords == 0 && st3.inFlightRecords == 0 &&
+       st3.overflowDrops == 0 && st3.failedRecords == 0 &&
+       st3.shutdownDrops == 0)
+  finally
+    shutdownProviderBounded provider
+    shutdownQueueBounded queue
+  let zClock ← Otel.Testing.ManualClock.new 500 0
+  let zExporter ←
+    Otel.Testing.InMemoryExporter.new (α := Otel.MetricData) "metrics-m9-zero"
+  let zQueue ← Otel.ExportQueue.create .metrics zExporter.exporter
+    { capacity := 64, batchSize := 1, batchDelayMillis := 0 }
+  let zProvider ← Otel.MeterProvider.create
+    { scope := metricScope, resource := metricResource, clock := zClock.clock,
+      temporality := .cumulative, exportIntervalMs := 0, queue := some zQueue }
+  try
+    let zCounter ← zProvider.meter.counter "zero_interval_requests"
+      { description := "zero interval requests", unit := "1" }
+    let z : Otel.Attributes := [("route", Otel.Value.string "/z")]
+    zCounter.addInt 4 z
+    zClock.setUnixNanos 600
+    zClock.setMonoNanos 100_000_000
+    let zeroAppeared ← waitUntilBounded (do
+      let records ← zExporter.records
+      let stats ← zQueue.stats
+      pure (!records.isEmpty || stats.accepted > 0)) 200
+    let zRecords0 ← zExporter.records
+    let zBatches0 ← zExporter.batches
+    let zSt0 ← zQueue.stats
+    check h "M9 zero interval starts no periodic worker before shutdown"
+      (!zeroAppeared && zRecords0.isEmpty && zBatches0.isEmpty &&
+       zSt0.accepted == 0 && zSt0.exportedRecords == 0 &&
+       zSt0.pendingRecords == 0 && zSt0.inFlightRecords == 0)
+    let zShut1 ← runBoundedM zProvider.shutdown 3000
+    let zShut2 ← runBoundedM zProvider.shutdown 3000
+    let zStShut ← zQueue.stats
+    check h "M9 zero interval repeated shutdown enqueues only one final collect"
+      (zShut1 == some () && zShut2 == some () && zStShut.accepted == 1)
+    zQueue.flush
+    let zRecords ← zExporter.records
+    let zBatches ← zExporter.batches
+    let zSt ← zQueue.stats
+    let zSumOpt : Option Otel.SumData :=
+      match onlyMetric? zRecords with
+      | some (.sum d) => some d
+      | _ => none
+    check h "M9 zero interval shutdown performs one final collect observed after flush"
+      (zRecords.length == 1 && zBatches.length == 1 &&
+       (match onlyMetric? zRecords, zBatches with
+        | some m, [batch] => batch == [m]
+        | _, _ => false) &&
+       zSt.accepted == 1 && zSt.exportedRecords == 1 &&
+       zSt.pendingRecords == 0 && zSt.inFlightRecords == 0 &&
+       zSt.overflowDrops == 0 && zSt.failedRecords == 0 &&
+       zSt.shutdownDrops == 0 &&
+       (match zSumOpt with
+        | some d =>
+            d.name == "zero_interval_requests" &&
+            d.description == "zero interval requests" && d.unit == "1" &&
+            d.monotonic == true && d.temporality == .cumulative &&
+            d.resource == metricResource && d.scope == metricScope &&
+            (match d.points with
+             | [p] =>
+                 p.attributes == z && p.value == Otel.MetricNumber.int 4 &&
+                 p.startUnixNano == 500 && p.timeUnixNano == 600
+             | _ => false)
+        | none => false))
+  finally
+    shutdownProviderBounded zProvider
+    shutdownQueueBounded zQueue
+
+private def checkM10 (h : Harness) : IO Unit := do
+  let clock ← Otel.Testing.ManualClock.new 1000 0
+  let exporter ← Otel.Testing.InMemoryExporter.new (α := Otel.MetricData) "metrics-m10"
+  let queue ← Otel.ExportQueue.create .metrics exporter.exporter
+    { capacity := 64, batchSize := 1, batchDelayMillis := 0 }
+  let provider ← Otel.MeterProvider.create
+    { scope := metricScope, resource := metricResource, clock := clock.clock,
+      temporality := .cumulative, exportIntervalMs := 0, queue := some queue }
+  try
+    let counter ← provider.meter.counter "concurrent_counter"
+      { description := "concurrent counter", unit := "1" }
+    let updown ← provider.meter.upDownCounter "concurrent_updown"
+      { description := "concurrent updown", unit := "{item}" }
+    let histogram ← provider.meter.histogram "concurrent_histogram"
+      { description := "concurrent histogram", unit := "ms", explicitBounds := [0, 5, 10] }
+    let A : Otel.Attributes := [("route", Otel.Value.string "/a")]
+    let B : Otel.Attributes :=
+      [("route", Otel.Value.string "/b"), ("method", Otel.Value.string "POST")]
+    let Bc : Otel.Attributes :=
+      [("method", Otel.Value.string "POST"), ("route", Otel.Value.string "/b")]
+    let worker : IO Unit := do
+      for _ in List.range 25 do
+        counter.addInt 2 A
+        counter.addInt 1 B
+        updown.addInt (-1) A
+        updown.addInt 3 B
+        histogram.record 2.5 A
+        histogram.record 7.5 A
+        histogram.record 1.5 B
+    let tasks ← (List.range 4).mapM (fun _ => IO.asTask worker)
+    let outcomes ← awaitTasksBounded tasks 3000
+    check h "M10 concurrent recording tasks all complete without error"
+      (match outcomes with
+       | some results =>
+           results.length == 4 &&
+           results.all (fun r =>
+             match r with
+             | .ok () => true
+             | .error _ => false)
+       | none => false)
+    clock.setUnixNanos 2000
+    provider.flush
+    let records ← exporter.records
+    let batches ← exporter.batches
+    let sums := records.filterMap fun m =>
+      match m with
+      | .sum d => some d
+      | .histogram _ => none
+      | .gauge _ => none
+    let hists := records.filterMap fun m =>
+      match m with
+      | .histogram d => some d
+      | _ => none
+    let counterMetrics := sums.filter (fun d => d.name == "concurrent_counter")
+    let updownMetrics := sums.filter (fun d => d.name == "concurrent_updown")
+    let histogramMetrics := hists.filter (fun d => d.name == "concurrent_histogram")
+    let counterOpt : Option Otel.SumData :=
+      match counterMetrics with | [d] => some d | _ => none
+    let updownOpt : Option Otel.SumData :=
+      match updownMetrics with | [d] => some d | _ => none
+    let histogramOpt : Option Otel.HistogramData :=
+      match histogramMetrics with | [d] => some d | _ => none
+    check h "M10 concurrent flush exports counter updown and histogram metrics"
+      (records.length == 3 && batches.length == 3 &&
+       batches == records.map (fun m => [m]) &&
+       counterMetrics.length == 1 && updownMetrics.length == 1 &&
+       histogramMetrics.length == 1)
+    let cPoints := match counterOpt with | some d => d.points | none => []
+    let cA := cPoints.filter (fun p => p.attributes == A)
+    let cB := cPoints.filter (fun p => p.attributes == Bc)
+    check h "M10 concurrent counter metadata and point totals are exact"
+      (match counterOpt with
+       | some d =>
+           d.name == "concurrent_counter" &&
+           d.description == "concurrent counter" && d.unit == "1" &&
+           d.monotonic == true && d.temporality == .cumulative &&
+           d.resource == metricResource && d.scope == metricScope &&
+           d.points.length == 2 &&
+           (match cA, cB with
+            | [pa], [pb] =>
+                pa.value == Otel.MetricNumber.int 200 &&
+                pa.startUnixNano == 1000 && pa.timeUnixNano == 2000 &&
+                pb.value == Otel.MetricNumber.int 100 &&
+                pb.startUnixNano == 1000 && pb.timeUnixNano == 2000
+            | _, _ => false)
+       | none => false)
+    check h "M10 concurrent counter groups have no lost updates"
+      (cPoints.length == 2 && cA.length == 1 && cB.length == 1 &&
+       (match cA, cB with
+        | [pa], [pb] =>
+            pa.attributes == A && pa.value == Otel.MetricNumber.int 200 &&
+            pb.attributes == Bc && pb.value == Otel.MetricNumber.int 100
+        | _, _ => false))
+    let uPoints := match updownOpt with | some d => d.points | none => []
+    let uA := uPoints.filter (fun p => p.attributes == A)
+    let uB := uPoints.filter (fun p => p.attributes == Bc)
+    check h "M10 concurrent updown metadata and signed totals are exact"
+      (match updownOpt with
+       | some d =>
+           d.name == "concurrent_updown" &&
+           d.description == "concurrent updown" && d.unit == "{item}" &&
+           d.monotonic == false && d.temporality == .cumulative &&
+           d.resource == metricResource && d.scope == metricScope &&
+           d.points.length == 2 &&
+           (match uA, uB with
+            | [pa], [pb] =>
+                pa.value == Otel.MetricNumber.int (-100) &&
+                pa.startUnixNano == 1000 && pa.timeUnixNano == 2000 &&
+                pb.value == Otel.MetricNumber.int 300 &&
+                pb.startUnixNano == 1000 && pb.timeUnixNano == 2000
+            | _, _ => false)
+       | none => false)
+    check h "M10 concurrent updown groups have no lost updates"
+      (uPoints.length == 2 && uA.length == 1 && uB.length == 1 &&
+       (match uA, uB with
+        | [pa], [pb] =>
+            pa.attributes == A && pa.value == Otel.MetricNumber.int (-100) &&
+            pb.attributes == Bc && pb.value == Otel.MetricNumber.int 300
+        | _, _ => false))
+    let hPoints := match histogramOpt with | some d => d.points | none => []
+    let hA := hPoints.filter (fun p => p.attributes == A)
+    let hB := hPoints.filter (fun p => p.attributes == Bc)
+    check h "M10 concurrent histogram metadata and statistics are exact"
+      (match histogramOpt with
+       | some d =>
+           d.name == "concurrent_histogram" &&
+           d.description == "concurrent histogram" && d.unit == "ms" &&
+           d.temporality == .cumulative &&
+           d.resource == metricResource && d.scope == metricScope &&
+           d.points.length == 2 &&
+           (match hA, hB with
+            | [pa], [pb] =>
+                pa.explicitBounds == ([0, 5, 10] : List Float) &&
+                pa.count == 200 && pa.sum == some 1000.0 &&
+                pa.min == some 2.5 && pa.max == some 7.5 &&
+                pa.startUnixNano == 1000 && pa.timeUnixNano == 2000 &&
+                pb.explicitBounds == ([0, 5, 10] : List Float) &&
+                pb.count == 100 && pb.sum == some 150.0 &&
+                pb.min == some 1.5 && pb.max == some 1.5 &&
+                pb.startUnixNano == 1000 && pb.timeUnixNano == 2000
+            | _, _ => false)
+       | none => false)
+    check h "M10 concurrent histogram bucket counts are exact per group"
+      (hPoints.length == 2 && hA.length == 1 && hB.length == 1 &&
+       (match hA, hB with
+        | [pa], [pb] =>
+            pa.attributes == A &&
+            pa.explicitBounds == ([0, 5, 10] : List Float) &&
+            pa.bucketCounts == [0, 100, 100, 0] &&
+            pb.attributes == Bc &&
+            pb.explicitBounds == ([0, 5, 10] : List Float) &&
+            pb.bucketCounts == [0, 100, 0, 0]
+        | _, _ => false))
+    check h "M10 concurrent points carry provider start and collection timestamps"
+      (match counterOpt, updownOpt, histogramOpt with
+       | some c, some u, some d =>
+           c.points.length == 2 && u.points.length == 2 &&
+           d.points.length == 2 &&
+           c.points.all (fun p => p.startUnixNano == 1000 && p.timeUnixNano == 2000) &&
+           u.points.all (fun p => p.startUnixNano == 1000 && p.timeUnixNano == 2000) &&
+           d.points.all (fun p => p.startUnixNano == 1000 && p.timeUnixNano == 2000)
+       | _, _, _ => false)
+    let st ← queue.stats
+    check h "M10 concurrent queue stats reflect three exported metrics without drops"
+      (st.accepted == 3 && st.exportedRecords == 3 &&
+       st.pendingRecords == 0 && st.inFlightRecords == 0 &&
+       st.overflowDrops == 0 && st.failedRecords == 0 &&
+       st.shutdownDrops == 0)
+  finally
+    shutdownProviderBounded provider
+    shutdownQueueBounded queue
+
 def checkMetrics (h : Harness) : IO Unit := do
   checkM1 h
   checkM2 h
@@ -958,5 +1355,7 @@ def checkMetrics (h : Harness) : IO Unit := do
   checkM4 h
   checkM6 h
   checkM7 h
+  checkM9 h
+  checkM10 h
 
 end OtelTest

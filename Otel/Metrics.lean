@@ -221,6 +221,7 @@ private structure ProviderState where
   collectors : List (IO (Option MetricData)) := []
   startUnixNano : Nat := 0
   stopped : Bool := false
+  workerTask : Option (Task (Except IO.Error Unit)) := none
 
 private def registerCollector (providerState : Std.Mutex ProviderState)
     (collector : IO (Option MetricData)) : IO Unit := do
@@ -411,6 +412,23 @@ private def inertProvider (scope : Scope) (resource : Resource) (clock : Clock)
     flush := pure ()
     shutdown := pure () }
 
+private partial def periodicWorker (state : Std.Mutex ProviderState) (clock : Clock)
+    (intervalNanos : Nat) (initialDeadline : Nat) (collect : IO Unit) : IO Unit := do
+  let mut deadline := initialDeadline
+  let mut running := true
+  while running do
+    let stopped ← state.atomically do
+      pure (← get).stopped
+    if stopped then
+      running := false
+    else
+      let now ← clock.monoNanos
+      if now >= deadline then
+        collect
+        deadline := now + intervalNanos
+      else
+        IO.sleep 5
+
 namespace MeterProvider
 
 /-- Create a configured provider. A `none` queue yields the inert no-op provider. -/
@@ -437,14 +455,28 @@ def create (config : MeterProviderConfig := {}) : IO MeterProvider := do
       let flush : IO Unit := do
         collect
         queue.flush
+      if config.exportIntervalMs > 0 then
+        let creationMono ← config.clock.monoNanos
+        let intervalNanos := config.exportIntervalMs * 1_000_000
+        let worker ← IO.asTask
+          (periodicWorker state config.clock intervalNanos
+            (creationMono + intervalNanos) collect)
+          Task.Priority.dedicated
+        state.atomically do
+          modify fun st => { st with workerTask := some worker }
       let shutdown : IO Unit := do
-        let stoppedAlready ← state.atomically do
+        let (stoppedAlready, workerTask) ← state.atomically do
           let current ← get
           if current.stopped then
-            pure true
+            pure (true, current.workerTask)
           else
             set { current with stopped := true }
-            pure false
+            pure (false, current.workerTask)
+        match workerTask with
+        | some task =>
+            let _ := task.get
+            pure ()
+        | none => pure ()
         if !stoppedAlready then
           collect
       pure {
