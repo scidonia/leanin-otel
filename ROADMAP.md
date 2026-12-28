@@ -346,6 +346,10 @@ gate `nix develop -c lake build && nix develop -c lake test`.
     {
       "interface": "GLOBAL",
       "commit": "b99355e2b82fc42727ac8028f51d111419db7829"
+    },
+    {
+      "interface": "GRPC_PKG",
+      "commit": "9263e264a167b3416feb1266a8512bd00963d189"
     }
   ],
   "items": [
