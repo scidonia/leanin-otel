@@ -69,6 +69,10 @@ structure SignalConfig where
   protocol : Protocol := .httpJson
   headers : List (String × String) := []
   timeoutMs : Nat := 10000
+  /-- Optional PEM CA file path for HTTPS export certificate verification, from
+  `OTEL_EXPORTER_OTLP_CERTIFICATE` or the per-signal `_TRACES_` / `_LOGS_` / `_METRICS_`
+  variable; `none` uses the platform trust store. -/
+  certificate : Option String := none
   enabled : Bool := false
   deriving Repr, BEq, Inhabited
 
@@ -566,6 +570,20 @@ def parse (env : List (String × String)) : ParseResult :=
   let (timeoutMetrics, wTimeoutMetrics) :=
     parseNonnegNatVar "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT"
       (get "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT") timeoutGeneric
+  -- 4b. Certificate authority files
+  let certificateGeneric := trimmedNonempty? (get "OTEL_EXPORTER_OTLP_CERTIFICATE")
+  let certificateTraces :=
+    match trimmedNonempty? (get "OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE") with
+    | some path => some path
+    | none => certificateGeneric
+  let certificateLogs :=
+    match trimmedNonempty? (get "OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE") with
+    | some path => some path
+    | none => certificateGeneric
+  let certificateMetrics :=
+    match trimmedNonempty? (get "OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE") with
+    | some path => some path
+    | none => certificateGeneric
   -- 5. Endpoints
   let genericEndpoint := trimmedNonempty? (get "OTEL_EXPORTER_OTLP_ENDPOINT")
   let endpointTraces :=
@@ -635,6 +653,7 @@ def parse (env : List (String × String)) : ParseResult :=
       protocol := protoTraces
       headers := headersTraces
       timeoutMs := timeoutTraces
+      certificate := certificateTraces
       enabled := !sdkDisabled && !expTraces.isEmpty }
   let logs : SignalConfig :=
     { exporters := expLogs
@@ -642,6 +661,7 @@ def parse (env : List (String × String)) : ParseResult :=
       protocol := protoLogs
       headers := headersLogs
       timeoutMs := timeoutLogs
+      certificate := certificateLogs
       enabled := !sdkDisabled && !expLogs.isEmpty }
   let metrics : SignalConfig :=
     { exporters := expMetrics
@@ -649,6 +669,7 @@ def parse (env : List (String × String)) : ParseResult :=
       protocol := protoMetrics
       headers := headersMetrics
       timeoutMs := timeoutMetrics
+      certificate := certificateMetrics
       enabled := !sdkDisabled && !expMetrics.isEmpty }
   let batch : BatchConfig :=
     { maxQueueSize := maxQueueSize
@@ -707,6 +728,10 @@ def fromEnvironment : IO ParseResult := do
     , "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
     , "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"
     , "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"
+    , "OTEL_EXPORTER_OTLP_CERTIFICATE"
+    , "OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE"
+    , "OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE"
+    , "OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE"
     , "OTEL_TRACES_EXPORTER"
     , "OTEL_LOGS_EXPORTER"
     , "OTEL_METRICS_EXPORTER"

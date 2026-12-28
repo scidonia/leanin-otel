@@ -22,3 +22,4 @@ globs = ["OtelTest.+"]
 [[lean_exe]]
 name = "test"
 root = "OtelTest"
+moreLinkArgs = ["-lssl", "-lcrypto"]

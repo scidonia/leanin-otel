@@ -1,23 +1,31 @@
-module
 
-public import Otel.Export
-public import Otel.Config
-public import Otel.Otlp
-public import Otel.Export.Transport
+import Otel.Export
+import Otel.Config
+import Otel.Otlp
+import Otel.Export.Transport
 
 /-!
 OTLP over HTTP exporters for traces, logs and metrics, supporting the `http/json` and
 `http/protobuf` protocols.
 
 Each per-signal constructor takes a resolved `Otel.Config` and an injectable `Transport`
-(defaulting to `Otel.Export.Transport.defaultTransport`). Construction returns
+(defaulting to `Otel.Export.Transport.defaultTransport`, the alias for the `Otel.Export.Http`
+adapter over the released `sc-http-lean` v0.34.2 `transport-std` package). That default transport
+sends one HTTP/1.1 exchange per request over plain `http://` or `https://`, with verified TLS
+(hostname and peer certificate checked against platform trust plus the optional PEM CA file
+from `tlsCaFile`, populated from the signal's `certificate` — `OTEL_EXPORTER_OTLP_CERTIFICATE`
+or its per-signal variable). The signal timeout maps to the adapter exchange deadline
+(`timeoutMs = 0` disables it), and adapter failures are reported as structured `ExportError`
+values with `operation = "transport"` and `status = none`. `Options.transport` and this
+constructor parameter remain the injectable seam. Construction returns
 `Except ExportError Exporter` and refuses explicitly with `operation = "configure"` when the
 signal is disabled, has no endpoint, or does not use a supported protocol (`http/json` or
 `http/protobuf`). A refusal's `message` names the signal and the reason (disabled signal,
 missing endpoint, or unsupported protocol). Construction never returns a silent no-op exporter.
 
 An export sends exactly one `HttpRequest` with method `POST`, the configured signal endpoint as
-`url`, the configured signal timeout as `timeoutMs`, and a protocol-specific body: `http/json`
+`url`, the configured signal timeout as `timeoutMs`, the signal's configured `certificate` as
+`tlsCaFile`, and a protocol-specific body: `http/json`
 uses the `String` from `Otel.Otlp.encodeTraces`, `encodeLogs`, or `encodeMetrics`, while
 `http/protobuf` uses the `ByteArray` from `Otel.Otlp.Protobuf.encodeTraces`, `encodeLogs`, or
 `encodeMetrics`. The request headers are the configured headers with a single `Content-Type`:
@@ -36,7 +44,6 @@ and `status`. A transport that throws an `IO.Error` is converted into an `Export
 zero-byte body for an empty protobuf message).
 -/
 
-public section
 
 namespace Otel.Export.OtlpHttp
 
@@ -77,9 +84,10 @@ private def truncateUtf8 (s : String) (limit : Nat) : String :=
 
 /-!
 Binary request-body carrier for the protobuf path. `HttpRequest.body` is a `String` and the
-default transport sends `req.body.toUTF8` byte-for-byte, so a protobuf body is carried in a
-`String` that is not valid UTF-8. The safe wrapper `bodyString` satisfies the type checker while
-the `@[implemented_by]` implementation constructs the `String` without UTF-8 validation, keeping
+default sc-http-lean adapter sends its `toUTF8` bytes byte-for-byte, so a protobuf body is
+carried in a `String` that is not valid UTF-8. The safe wrapper `bodyString` satisfies the type
+checker while the `@[implemented_by]` implementation constructs the `String` without UTF-8
+validation, keeping
 the bytes unchanged at the wire boundary. The value is private to this module, applied only to
 protobuf request bodies, and never exposed, inspected as text, validated, or logged; JSON bodies
 remain ordinary valid UTF-8 strings.
@@ -92,7 +100,8 @@ private def bodyString (b : ByteArray) : String :=
   String.fromUTF8! b
 
 private def mkBodyExporter {α : Type} (signalName endpoint : String) (timeoutMs : Nat)
-    (headers : List (String × String)) (bodyOf : List α → String) (transport : Transport) :
+    (certificate : Option String) (headers : List (String × String))
+    (bodyOf : List α → String) (transport : Transport) :
     Exporter α := {
   name := s!"otlp-http-{signalName}"
   «export» := fun records => do
@@ -101,7 +110,8 @@ private def mkBodyExporter {α : Type} (signalName endpoint : String) (timeoutMs
       url := endpoint
       headers := headers
       body := bodyOf records
-      timeoutMs := timeoutMs }
+      timeoutMs := timeoutMs
+      tlsCaFile := certificate }
     let response : Except ExportError HttpResponse ←
       try
         transport.send request
@@ -138,11 +148,13 @@ private def mkExporter {α : Type} (signalName : String) (signalConfig : SignalC
   match signalConfig.protocol with
   | .httpJson =>
       let headers := requestHeaders "application/json" signalConfig.headers
-      pure (mkBodyExporter signalName endpoint signalConfig.timeoutMs headers encodeJson transport)
+      pure (mkBodyExporter signalName endpoint signalConfig.timeoutMs signalConfig.certificate
+        headers encodeJson transport)
   | .httpProtobuf =>
       let headers := requestHeaders "application/x-protobuf" signalConfig.headers
       let bodyOf : List α → String := fun records => bodyString (encodeProtobuf records)
-      pure (mkBodyExporter signalName endpoint signalConfig.timeoutMs headers bodyOf transport)
+      pure (mkBodyExporter signalName endpoint signalConfig.timeoutMs signalConfig.certificate
+        headers bodyOf transport)
   | .unsupported name =>
       throw (configureError signalName
         s!"unsupported protocol '{name}' (supported: http/json, http/protobuf)")
@@ -166,4 +178,3 @@ def metricsExporter (config : Config) (transport : Transport := defaultTransport
 
 end Otel.Export.OtlpHttp
 
-end
