@@ -13,7 +13,7 @@ path = ".."
 [[require]]
 name = "leanin"
 git = "https://github.com/scidonia/leanin"
-rev = "919801f4aae2acb81992d727fce05d5dc84fe33e"
+rev = "02b5feb520ee03e2a33eef7cb38591c84be6e70a"
 
 [[lean_lib]]
 name = "OtelTest.Foundation"

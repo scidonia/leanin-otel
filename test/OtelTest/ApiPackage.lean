@@ -57,7 +57,7 @@ private def loadJson? (p : System.FilePath) : IO (Option Lean.Json) := do
       | .error _ => pure none
 
 private def leaninUrl : String := "https://github.com/scidonia/leanin"
-private def leaninRev : String := "919801f4aae2acb81992d727fce05d5dc84fe33e"
+private def leaninRev : String := "02b5feb520ee03e2a33eef7cb38591c84be6e70a"
 
 private def words (s : String) : List String :=
   ((s.splitOn " ").flatMap (fun w => w.splitOn "\t")).map trimStr |>.filter (fun w => !w.isEmpty)

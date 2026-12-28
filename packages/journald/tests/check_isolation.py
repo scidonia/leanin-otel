@@ -23,7 +23,7 @@ from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent
 ROOT_DIR = PACKAGE_DIR.parent.parent
-PIN_REV = "919801f4aae2acb81992d727fce05d5dc84fe33e"
+PIN_REV = "02b5feb520ee03e2a33eef7cb38591c84be6e70a"
 
 
 class CheckFailure(Exception):
@@ -240,6 +240,34 @@ def check_package_manifest():
         fail(f"{path} packages are {sorted(names)}, expected API plus inherited LeanIn")
 
 
+def check_readme_pin_row():
+    path = PACKAGE_DIR / "README.md"
+    text = read_text(path)
+    expected_cell = (
+        "`https://github.com/scidonia/leanin` at "
+        "`02b5feb520ee03e2a33eef7cb38591c84be6e70a` (LeanIn v0.36.0)"
+    )
+    for line in text.splitlines():
+        if "|" not in line:
+            continue
+        cells = [cell.strip() for cell in line.split("|")]
+        if cells and cells[0] == "":
+            cells = cells[1:]
+        if cells and cells[-1] == "":
+            cells = cells[:-1]
+        if (
+            len(cells) >= 3
+            and cells[0] == "`leanin` (`LeanIn`)"
+            and cells[1] == "inherited git pin"
+        ):
+            if cells[2] != expected_cell:
+                fail(
+                    f"{path} leanin pin row cell is {cells[2]!r}, expected {expected_cell!r}"
+                )
+            return
+    fail(f"{path} missing leanin inherited git pin row")
+
+
 def api_module_names():
     api_dir = ROOT_DIR / "packages" / "api"
     modules = set()
@@ -393,6 +421,7 @@ def main():
         check_root_and_api_isolation,
         check_package_lakefile,
         check_package_manifest,
+        check_readme_pin_row,
         check_package_imports,
         check_c_shim,
         check_toolchain,

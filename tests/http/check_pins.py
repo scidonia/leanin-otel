@@ -13,10 +13,10 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 LEANIN_URL = "https://github.com/scidonia/leanin"
-LEANIN_REV = "919801f4aae2acb81992d727fce05d5dc84fe33e"
+LEANIN_REV = "02b5feb520ee03e2a33eef7cb38591c84be6e70a"
 HTTP_URL = "https://github.com/scidonia/sc-http-lean.git"
-HTTP_TAG = "v0.34.2"
-HTTP_REV = "705c54b8b8ded60cf364067d30e15096d7cffcb0"
+HTTP_TAG = "v0.34.3"
+HTTP_REV = "e51a749c06958cfa45f1b640d670bad9dcec1b6e"
 TLS_URL = "https://github.com/scidonia/sc-tls-lean.git"
 TLS_TAG = "v0.9.0"
 TLS_REV = "d6496a88f9a08288b9fb418a40144095175deb86"
@@ -233,7 +233,7 @@ def main() -> int:
     if root_http_req is None:
         report(
             False,
-            "root lakefile requires http from sc-http-lean at v0.34.2 without a subdirectory",
+            "root lakefile requires http from sc-http-lean at v0.34.3 without a subdirectory",
             "requirement 'http' absent from lakefile.lean",
         )
     else:
@@ -248,7 +248,7 @@ def main() -> int:
             problems.append(f"subdir={root_http_req.get('subdir')!r} (expected no subdirectory)")
         report(
             not problems,
-            "root lakefile requires http from sc-http-lean at v0.34.2 without a subdirectory",
+            "root lakefile requires http from sc-http-lean at v0.34.3 without a subdirectory",
             "; ".join(problems),
         )
 
@@ -256,7 +256,7 @@ def main() -> int:
     if root_transport_req is None:
         report(
             False,
-            "root lakefile requires «transport-std» from sc-http-lean at v0.34.2 in packages/transport-std",
+            "root lakefile requires «transport-std» from sc-http-lean at v0.34.3 in packages/transport-std",
             f"requirement {TRANSPORT_NODE!r} absent from lakefile.lean",
         )
     else:
@@ -273,7 +273,7 @@ def main() -> int:
             )
         report(
             not problems,
-            "root lakefile requires «transport-std» from sc-http-lean at v0.34.2 in packages/transport-std",
+            "root lakefile requires «transport-std» from sc-http-lean at v0.34.3 in packages/transport-std",
             "; ".join(problems),
         )
 
@@ -281,7 +281,7 @@ def main() -> int:
     if root_leanin_req is None:
         report(
             False,
-            "root lakefile keeps the leanin pin at 919801f4aae2acb81992d727fce05d5dc84fe33e",
+            "root lakefile keeps the leanin pin at 02b5feb520ee03e2a33eef7cb38591c84be6e70a",
             "requirement 'leanin' absent from lakefile.lean",
         )
     else:
@@ -294,7 +294,7 @@ def main() -> int:
             problems.append(f"rev={root_leanin_req.get('rev')!r} (expected {LEANIN_REV!r})")
         report(
             not problems,
-            "root lakefile keeps the leanin pin at 919801f4aae2acb81992d727fce05d5dc84fe33e",
+            "root lakefile keeps the leanin pin at 02b5feb520ee03e2a33eef7cb38591c84be6e70a",
             "; ".join(problems),
         )
 
@@ -338,7 +338,7 @@ def main() -> int:
             "subDir": None,
             "inherited": False,
         },
-        "root manifest materializes http as non-inherited git at rev 705c54b8b8ded60cf364067d30e15096d7cffcb0 inputRev v0.34.2",
+        "root manifest materializes http as non-inherited git at rev e51a749c06958cfa45f1b640d670bad9dcec1b6e inputRev v0.34.3",
         "lake-manifest.json",
     )
     bind_pkg(
@@ -352,7 +352,7 @@ def main() -> int:
             "subDir": "packages/transport-std",
             "inherited": False,
         },
-        "root manifest materializes «transport-std» as non-inherited git in packages/transport-std at rev 705c54b8b8ded60cf364067d30e15096d7cffcb0 inputRev v0.34.2",
+        "root manifest materializes «transport-std» as non-inherited git in packages/transport-std at rev e51a749c06958cfa45f1b640d670bad9dcec1b6e inputRev v0.34.3",
         "lake-manifest.json",
     )
     bind_pkg(
@@ -379,7 +379,7 @@ def main() -> int:
             "inputRev": LEANIN_REV,
             "inherited": False,
         },
-        "root manifest keeps leanin as non-inherited git at rev 919801f4aae2acb81992d727fce05d5dc84fe33e",
+        "root manifest keeps leanin as non-inherited git at rev 02b5feb520ee03e2a33eef7cb38591c84be6e70a",
         "lake-manifest.json",
     )
     bind_pkg(
@@ -437,7 +437,7 @@ def main() -> int:
         root_http_req,
         "http",
         root_pkgs.get("http"),
-        "root http declaration tag equals manifest inputRev and manifest rev equals 705c54b8b8ded60cf364067d30e15096d7cffcb0",
+        "root http declaration tag equals manifest inputRev and manifest rev equals e51a749c06958cfa45f1b640d670bad9dcec1b6e",
         HTTP_REV,
         HTTP_URL,
     )
@@ -445,7 +445,7 @@ def main() -> int:
         root_transport_req,
         TRANSPORT_NODE,
         root_pkgs.get(TRANSPORT_NODE),
-        "root «transport-std» declaration tag equals manifest inputRev and manifest rev equals 705c54b8b8ded60cf364067d30e15096d7cffcb0",
+        "root «transport-std» declaration tag equals manifest inputRev and manifest rev equals e51a749c06958cfa45f1b640d670bad9dcec1b6e",
         HTTP_REV,
         HTTP_URL,
     )
@@ -526,6 +526,47 @@ def main() -> int:
             f"observed moreLinkArgs={link_args!r}",
         )
 
+    # --- Test lakefile.toml require ---
+    test_requires = (
+        test_toml.get("require", []) if isinstance(test_toml, dict) else []
+    )
+    test_leanin_req = None
+    if isinstance(test_requires, list):
+        for entry in test_requires:
+            if isinstance(entry, dict) and entry.get("name") == "leanin":
+                test_leanin_req = entry
+                break
+    test_leanin_description = (
+        "test/lakefile.toml requires leanin from https://github.com/scidonia/leanin "
+        "at 02b5feb520ee03e2a33eef7cb38591c84be6e70a"
+    )
+    if test_leanin_req is None:
+        observed_reqs = [
+            entry.get("name")
+            for entry in test_requires
+            if isinstance(entry, dict)
+        ] if isinstance(test_requires, list) else test_requires
+        report(
+            False,
+            test_leanin_description,
+            f"require 'leanin' absent; observed requires={observed_reqs!r}",
+        )
+    else:
+        req_problems = []
+        if test_leanin_req.get("git") != LEANIN_URL:
+            req_problems.append(
+                f"git={test_leanin_req.get('git')!r} (expected {LEANIN_URL!r})"
+            )
+        if test_leanin_req.get("rev") != LEANIN_REV:
+            req_problems.append(
+                f"rev={test_leanin_req.get('rev')!r} (expected {LEANIN_REV!r})"
+            )
+        report(
+            not req_problems,
+            test_leanin_description,
+            "; ".join(req_problems) if req_problems else f"observed {test_leanin_req!r}",
+        )
+
     # --- Test lake-manifest.json ---
     test_manifest = load_json("test/lake-manifest.json")
     test_pkgs = manifest_map(test_manifest)
@@ -545,7 +586,7 @@ def main() -> int:
             "inputRev": LEANIN_REV,
             "inherited": False,
         },
-        "test manifest keeps leanin as non-inherited git at rev 919801f4aae2acb81992d727fce05d5dc84fe33e",
+        "test manifest keeps leanin as non-inherited git at rev 02b5feb520ee03e2a33eef7cb38591c84be6e70a",
         "test/lake-manifest.json",
     )
     bind_pkg(
@@ -627,6 +668,28 @@ def main() -> int:
             "; ".join(problems),
         )
 
+    # --- API-consumer manifest ---
+    consumer_manifest = load_json("test/api-consumer/lake-manifest.json")
+    consumer_pkgs = manifest_map(consumer_manifest)
+    report(
+        isinstance(consumer_manifest, dict) and consumer_manifest.get("name") == "otelApiConsumer",
+        "api-consumer manifest top-level package name is otelApiConsumer",
+        f"observed {consumer_manifest.get('name') if isinstance(consumer_manifest, dict) else None!r}",
+    )
+    bind_pkg(
+        consumer_pkgs,
+        "leanin",
+        {
+            "type": "git",
+            "url": LEANIN_URL,
+            "rev": LEANIN_REV,
+            "inputRev": LEANIN_REV,
+            "inherited": True,
+        },
+        "api-consumer manifest keeps inherited leanin git at rev 02b5feb520ee03e2a33eef7cb38591c84be6e70a inputRev 02b5feb520ee03e2a33eef7cb38591c84be6e70a",
+        "test/api-consumer/lake-manifest.json",
+    )
+
     # --- API boundary: packages/api/lakefile.lean ---
     api_lakefile_text = read_text("packages/api/lakefile.lean")
     api_requires: dict[str, dict[str, object]] = {}
@@ -667,7 +730,7 @@ def main() -> int:
             )
     report(
         not api_req_problems,
-        "API lakefile requires exactly leanin from git at 919801f4aae2acb81992d727fce05d5dc84fe33e",
+        "API lakefile requires exactly leanin from git at 02b5feb520ee03e2a33eef7cb38591c84be6e70a",
         "; ".join(api_req_problems),
     )
 
@@ -717,7 +780,7 @@ def main() -> int:
             "inputRev": LEANIN_REV,
             "inherited": False,
         },
-        "API manifest keeps leanin as non-inherited git at 919801f4aae2acb81992d727fce05d5dc84fe33e",
+        "API manifest keeps leanin as non-inherited git at 02b5feb520ee03e2a33eef7cb38591c84be6e70a",
         "packages/api/lake-manifest.json",
     )
     bind_pkg(
@@ -817,6 +880,79 @@ def main() -> int:
         not import_violations,
         "API source imports contain no TransportStd, Http, Tls, or root-SDK module",
         "; ".join(import_violations),
+    )
+
+    # --- Pinned source-usage relation ---
+    pinned_raw = read_text("packages/api/Otel/LeanIn/Pinned.lean")
+    pinned_stripped = strip_lean_comments(pinned_raw) if pinned_raw is not None else None
+
+    def has_old_local_workaround(text: str) -> bool:
+        return (
+            "LeanIn.Runtime.Pinned.awaitTask LeanIn.Task.Async.«local»" in text
+            or "Task.Async.withLocal" in text
+        )
+
+    if pinned_stripped is None:
+        report(
+            False,
+            "Otel/LeanIn/Pinned.lean uses LeanIn.Runtime.Pinned.«local»",
+            "file read error",
+        )
+        report(
+            False,
+            "Otel/LeanIn/Pinned.lean uses LeanIn.Runtime.Pinned.withLocal",
+            "file read error",
+        )
+        report(
+            False,
+            "Otel/LeanIn/Pinned.lean avoids LeanIn.Runtime.Pinned.awaitTask LeanIn.Task.Async.«local» and Task.Async.withLocal",
+            "file read error",
+        )
+        report(
+            False,
+            "Otel/LeanIn/Pinned.lean Pinned presence detector finds existing LeanIn.Runtime.Pinned.handle",
+            "file read error",
+        )
+    else:
+        report(
+            "LeanIn.Runtime.Pinned.«local»" in pinned_stripped,
+            "Otel/LeanIn/Pinned.lean uses LeanIn.Runtime.Pinned.«local»",
+            "pattern absent from comment-stripped source",
+        )
+        report(
+            "LeanIn.Runtime.Pinned.withLocal" in pinned_stripped,
+            "Otel/LeanIn/Pinned.lean uses LeanIn.Runtime.Pinned.withLocal",
+            "pattern absent from comment-stripped source",
+        )
+        report(
+            not has_old_local_workaround(pinned_stripped),
+            "Otel/LeanIn/Pinned.lean avoids LeanIn.Runtime.Pinned.awaitTask LeanIn.Task.Async.«local» and Task.Async.withLocal",
+            "old local workaround pattern present in comment-stripped source",
+        )
+        report(
+            "LeanIn.Runtime.Pinned.handle" in pinned_stripped,
+            "Otel/LeanIn/Pinned.lean Pinned presence detector finds existing LeanIn.Runtime.Pinned.handle",
+            "pattern absent from comment-stripped source",
+        )
+    report(
+        not ("LeanIn.Runtime.Pinned.handle" in ""),
+        "Otel/LeanIn/Pinned.lean presence detector negative control on empty synthetic text yields not-found",
+        "synthetic empty text unexpectedly matched",
+    )
+    report(
+        has_old_local_workaround("LeanIn.Runtime.Pinned.awaitTask LeanIn.Task.Async.«local»"),
+        "Otel/LeanIn/Pinned.lean absence detector affirmative control flags synthetic LeanIn.Runtime.Pinned.awaitTask LeanIn.Task.Async.«local»",
+        "predicate returned False",
+    )
+    report(
+        has_old_local_workaround("Task.Async.withLocal"),
+        "Otel/LeanIn/Pinned.lean absence detector affirmative control flags synthetic Task.Async.withLocal",
+        "predicate returned False",
+    )
+    report(
+        not has_old_local_workaround("LeanIn.Runtime.Pinned.«local» LeanIn.Runtime.Pinned.withLocal"),
+        "Otel/LeanIn/Pinned.lean absence detector negative control accepts synthetic pinned-local text",
+        "predicate returned True",
     )
 
     # --- Package graph, cycle/direction check ---

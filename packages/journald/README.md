@@ -15,7 +15,7 @@ The package `leanin-otel-journald` (version `0.1.0`, `Apache-2.0`, fixed toolcha
 | Dependency | Kind | Pin / path |
 | --- | --- | --- |
 | `leanin-otel-api` | path require | `../api` |
-| `leanin` (`LeanIn`) | inherited git pin | `https://github.com/scidonia/leanin` at `919801f4aae2acb81992d727fce05d5dc84fe33e` (LeanIn v0.35.0) |
+| `leanin` (`LeanIn`) | inherited git pin | `https://github.com/scidonia/leanin` at `02b5feb520ee03e2a33eef7cb38591c84be6e70a` (LeanIn v0.36.0) |
 | `leanin-core` | inherited path (from `leanin`) | `.lake/packages/leanin/leanin-core` |
 
 Lean itself is pinned to `leanprover/lean4:v4.35.0` in `lean-toolchain`, matching the root,
