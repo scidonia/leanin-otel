@@ -25,6 +25,13 @@ inductive Protocol where
   | unsupported (name : String)
   deriving Repr, BEq, Inhabited
 
+/-- Wire-name token for a protocol; named protocols use their environment spelling. -/
+def Protocol.name : Protocol → String
+  | .httpJson => "http/json"
+  | .httpProtobuf => "http/protobuf"
+  | .grpc => "grpc"
+  | .unsupported name => name
+
 /-- A trace sampling policy. -/
 inductive Sampler where
   | alwaysOn
