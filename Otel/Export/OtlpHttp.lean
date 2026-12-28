@@ -1,16 +1,20 @@
-module
 
-public import Otel.Export
-public import Otel.Config
-public import Otel.Otlp
-public import Otel.Export.Transport
+import Otel.Export
+import Otel.Config
+import Otel.Otlp
+import Otel.Export.Transport
 
 /-!
 OTLP over HTTP exporters for traces, logs and metrics, supporting the `http/json` and
 `http/protobuf` protocols.
 
 Each per-signal constructor takes a resolved `Otel.Config` and an injectable `Transport`
-(defaulting to `Otel.Export.Transport.defaultTransport`). Construction returns
+(defaulting to `Otel.Export.Transport.defaultTransport`, the alias for the `Otel.Export.Http`
+adapter over the released `sc-http-lean` `transport-std` package). That default transport sends
+one HTTP/1.1 exchange per request through the adapter, applies the signal timeout as the adapter
+exchange deadline (`timeoutMs = 0` disables it), and reports transport failures as structured
+`ExportError` values with `operation = "transport"` and `status = none`. `Options.transport` and
+this constructor parameter remain the injectable seam. Construction returns
 `Except ExportError Exporter` and refuses explicitly with `operation = "configure"` when the
 signal is disabled, has no endpoint, or does not use a supported protocol (`http/json` or
 `http/protobuf`). A refusal's `message` names the signal and the reason (disabled signal,
@@ -36,7 +40,6 @@ and `status`. A transport that throws an `IO.Error` is converted into an `Export
 zero-byte body for an empty protobuf message).
 -/
 
-public section
 
 namespace Otel.Export.OtlpHttp
 
@@ -77,9 +80,10 @@ private def truncateUtf8 (s : String) (limit : Nat) : String :=
 
 /-!
 Binary request-body carrier for the protobuf path. `HttpRequest.body` is a `String` and the
-default transport sends `req.body.toUTF8` byte-for-byte, so a protobuf body is carried in a
-`String` that is not valid UTF-8. The safe wrapper `bodyString` satisfies the type checker while
-the `@[implemented_by]` implementation constructs the `String` without UTF-8 validation, keeping
+default sc-http-lean adapter sends its `toUTF8` bytes byte-for-byte, so a protobuf body is
+carried in a `String` that is not valid UTF-8. The safe wrapper `bodyString` satisfies the type
+checker while the `@[implemented_by]` implementation constructs the `String` without UTF-8
+validation, keeping
 the bytes unchanged at the wire boundary. The value is private to this module, applied only to
 protobuf request bodies, and never exposed, inspected as text, validated, or logged; JSON bodies
 remain ordinary valid UTF-8 strings.
@@ -166,4 +170,3 @@ def metricsExporter (config : Config) (transport : Transport := defaultTransport
 
 end Otel.Export.OtlpHttp
 
-end

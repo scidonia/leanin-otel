@@ -1,17 +1,16 @@
-module
 
-public import Otel.Config
-public import Otel.Resource
-public import Otel.Export
-public import Otel.Export.Transport
-public import Otel.Export.OtlpHttp
-public import Otel.Export.Console
-public import Otel.Export.File
-public import Otel.Tracer.Provider
-public import Otel.Log.Provider
-public import Otel.Metrics.Provider
-public import Otel.Global
-public import Otel.Telemetry
+import Otel.Config
+import Otel.Resource
+import Otel.Export
+import Otel.Export.Transport
+import Otel.Export.OtlpHttp
+import Otel.Export.Console
+import Otel.Export.File
+import Otel.Tracer.Provider
+import Otel.Log.Provider
+import Otel.Metrics.Provider
+import Otel.Global
+import Otel.Telemetry
 
 /-!
 Installation of a telemetry bundle from resolved configuration and a resource.
@@ -48,9 +47,12 @@ remove a newer installation; calling `Otel.Global.clearTelemetry` resets the slo
 `Telemetry.shutdown` stops the metric provider (with its final collection), flushes each active
 queue, shuts down each active queue in canonical order, then clears the global slot if its
 generation still matches; repeated shutdown is idempotent.
+
+`Options.transport` defaults to `Otel.Export.Transport.defaultTransport`, the `sc-http-lean`
+`transport-std` adapter for OTLP/HTTP export, and remains the injectable HTTP transport seam for
+every OTLP/HTTP exporter installation.
 -/
 
-public section
 
 namespace Otel.Install
 
@@ -349,4 +351,3 @@ def installFromEnvironment (options : Options := {}) : IO Telemetry := do
 
 end Otel.Install
 
-end
