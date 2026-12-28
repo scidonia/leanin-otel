@@ -14,7 +14,9 @@ protocol-adapter telemetry contract. The 0.1 delivery remains in git history.
   as exporter transports. The API package lakefile's explicit module globs are a shared surface
   for items that add API modules: A2 shares `packages/api/lakefile.lean` to register
   `Otel.Global` and `Otel.Telemetry` (amendment revision 2), and later API-module items record
-  the same shared-surface amendment when they land.
+  the same shared-surface amendment when they land. The root lakefile's explicit module globs
+  are likewise shared for new SDK modules: P1 shares `lakefile.lean` to register
+  `Otel.Otlp.Protobuf` (amendment revision 3).
 - **Late binding without abandoning explicit handles.** The API package provides inert defaults
   and an explicit optional global/current telemetry slot that `Otel.Install` can populate at
   startup. Explicit handles remain the deterministic path for tests and embedding and override
@@ -91,6 +93,44 @@ gate `nix develop -c lake build && nix develop -c lake test`.
             "Otel/Install.lean",
             "test/OtelTest/Global.lean",
             "test/OtelTest/Install.lean",
+            "test/OtelTest.lean",
+            "README.md"
+          ],
+          "basis": "shared-surface"
+        }
+      ]
+    },
+    {
+      "revision": 3,
+      "source": "#proposal",
+      "reason": "P1 must register Otel.Otlp.Protobuf in the root lakefile's explicit Otel.Otlp globs",
+      "changes": [
+        {
+          "item": "P1",
+          "field": "ownedPaths",
+          "kind": "ownership",
+          "from": [
+            "Otel/Otlp.lean",
+            "Otel/Otlp",
+            "Otel/Config.lean",
+            "Otel/Export/OtlpHttp.lean",
+            "Otel/Install.lean",
+            "test/OtelTest/Otlp.lean",
+            "test/OtelTest/OtlpHttp.lean",
+            "test/OtelTest/Config.lean",
+            "test/OtelTest.lean",
+            "README.md"
+          ],
+          "to": [
+            "Otel/Otlp.lean",
+            "Otel/Otlp",
+            "Otel/Config.lean",
+            "Otel/Export/OtlpHttp.lean",
+            "Otel/Install.lean",
+            "lakefile.lean",
+            "test/OtelTest/Otlp.lean",
+            "test/OtelTest/OtlpHttp.lean",
+            "test/OtelTest/Config.lean",
             "test/OtelTest.lean",
             "README.md"
           ],
@@ -301,10 +341,11 @@ gate `nix develop -c lake build && nix develop -c lake test`.
       ],
       "ownedPaths": [
         "Otel/Otlp.lean",
-        "Otel/Otlp/",
+        "Otel/Otlp",
         "Otel/Config.lean",
         "Otel/Export/OtlpHttp.lean",
         "Otel/Install.lean",
+        "lakefile.lean",
         "test/OtelTest/Otlp.lean",
         "test/OtelTest/OtlpHttp.lean",
         "test/OtelTest/Config.lean",
