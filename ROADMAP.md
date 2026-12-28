@@ -44,7 +44,10 @@ file exporters cover local use.
   the JSON writer is in-package and no compiler-library import enters the library. Focused
   checks live in the `test/` Lake package and run with `nix develop -c lake test`; the collector
   gate is `nix develop -c lake build && nix develop -c lake test`. All production modules build
-  with `warningAsError`.
+  with `warningAsError`. O9 shares `test/lakefile.toml` (LeanIn native externs and precompiled
+  test modules) and `test/OtelTest/Foundation.lean` (the F11 import audit permits LeanIn imports
+  only in `Otel/LeanIn.lean` and `Otel/LeanIn/`) with O1; the ownership decision is recorded as
+  amendment revision 2.
 
 ## LeanIn baseline
 
@@ -67,6 +70,37 @@ requests are wanted, set `delivery` to `pr` at kickoff.
 ```json
 {
   "version": 2,
+  "amendments": [
+    {
+      "revision": 2,
+      "source": "#proposal",
+      "reason": "Share test/lakefile.toml and test/OtelTest/Foundation.lean with O9 so Otel.LeanIn tests can link LeanIn externs and the F11 import audit permits LeanIn imports only in the O9 module.",
+      "changes": [
+        {
+          "item": "O9",
+          "field": "ownedPaths",
+          "kind": "ownership",
+          "from": [
+            "Otel/LeanIn.lean",
+            "Otel/LeanIn",
+            "test/OtelTest/LeanIn.lean",
+            "test/OtelTest/LeanIn",
+            "test/OtelTest.lean"
+          ],
+          "to": [
+            "Otel/LeanIn.lean",
+            "Otel/LeanIn",
+            "test/OtelTest/LeanIn.lean",
+            "test/OtelTest/LeanIn",
+            "test/OtelTest.lean",
+            "test/lakefile.toml",
+            "test/OtelTest/Foundation.lean"
+          ],
+          "basis": "shared-surface"
+        }
+      ]
+    }
+  ],
   "collector": "dag/otel-0.1",
   "base": "main",
   "merge": "merge",
@@ -78,49 +112,68 @@ requests are wanted, set `delivery` to `pr` at kickoff.
       "id": "ATTR",
       "name": "attribute values and attribute lists",
       "owner": "O1",
-      "surface": ["Otel/Value.lean"]
+      "surface": [
+        "Otel/Value.lean"
+      ]
     },
     {
       "id": "TCTX",
       "name": "W3C trace context and identifiers",
       "owner": "O1",
-      "surface": ["Otel/TraceContext.lean"]
+      "surface": [
+        "Otel/TraceContext.lean"
+      ]
     },
     {
       "id": "CLOCK",
       "name": "injectable time source",
       "owner": "O1",
-      "surface": ["Otel/Clock.lean"]
+      "surface": [
+        "Otel/Clock.lean"
+      ]
     },
     {
       "id": "DATA",
       "name": "immutable export records",
       "owner": "O1",
-      "surface": ["Otel/Data.lean"]
+      "surface": [
+        "Otel/Data.lean"
+      ]
     },
     {
       "id": "SEM",
       "name": "semantic convention keys",
       "owner": "O1",
-      "surface": ["Otel/Conventions.lean"]
+      "surface": [
+        "Otel/Conventions.lean"
+      ]
     },
     {
       "id": "OTLP",
       "name": "OTLP JSON encoders",
       "owner": "O2",
-      "surface": ["Otel/Json.lean", "Otel/Otlp.lean"]
+      "surface": [
+        "Otel/Json.lean",
+        "Otel/Otlp.lean"
+      ]
     },
     {
       "id": "EXPORT",
       "name": "exporter seam, bounded batch queue and capture",
       "owner": "O3",
-      "surface": ["Otel/Export.lean", "Otel/Testing.lean"]
+      "surface": [
+        "Otel/Export.lean",
+        "Otel/Testing.lean"
+      ]
     },
     {
       "id": "CONFIG",
       "name": "environment configuration and resource detection",
       "owner": "O4",
-      "surface": ["Otel/Config.lean", "Otel/Resource.lean"]
+      "surface": [
+        "Otel/Config.lean",
+        "Otel/Resource.lean"
+      ]
     },
     {
       "id": "EXPORTERS",
@@ -138,25 +191,34 @@ requests are wanted, set `delivery` to `pr` at kickoff.
       "id": "TRACE",
       "name": "span handle and tracing provider",
       "owner": "O6",
-      "surface": ["Otel/Span.lean", "Otel/Tracer.lean"]
+      "surface": [
+        "Otel/Span.lean",
+        "Otel/Tracer.lean"
+      ]
     },
     {
       "id": "LOG",
       "name": "logger and log records",
       "owner": "O7",
-      "surface": ["Otel/Log.lean"]
+      "surface": [
+        "Otel/Log.lean"
+      ]
     },
     {
       "id": "METRICS",
       "name": "metric instruments and aggregation",
       "owner": "O8",
-      "surface": ["Otel/Metrics.lean"]
+      "surface": [
+        "Otel/Metrics.lean"
+      ]
     },
     {
       "id": "LEANIN",
       "name": "LeanIn Local context, span combinators and propagation helpers",
       "owner": "O9",
-      "surface": ["Otel/LeanIn.lean"]
+      "surface": [
+        "Otel/LeanIn.lean"
+      ]
     }
   ],
   "settlements": [],
@@ -205,14 +267,20 @@ requests are wanted, set `delivery` to `pr` at kickoff.
       "id": "O2",
       "title": "OTLP/JSON encoders",
       "outcome": "Otel.Json renders JSON without the compiler library, and Otel.Otlp.encodeTraces, encodeLogs and encodeMetrics emit collector-acceptable OTLP/JSON: lowercase-hex trace and span ids, 64-bit integers as decimal strings, resource and scope envelopes, span kind, status, events and links, AnyValue arrays, kvlist and non-finite doubles, and sum, gauge and histogram metric data with temporality and explicit bounds. Empty resources, scopes and attributes produce valid envelopes.",
-      "dependsOn": ["O1"],
+      "dependsOn": [
+        "O1"
+      ],
       "ownedPaths": [
         "Otel/Json.lean",
         "Otel/Otlp.lean",
         "test/OtelTest/Otlp.lean",
         "test/OtelTest.lean"
       ],
-      "consumes": ["ATTR", "TCTX", "DATA"],
+      "consumes": [
+        "ATTR",
+        "TCTX",
+        "DATA"
+      ],
       "overlap": "advisory",
       "order": 2,
       "overlapNote": "test/OtelTest.lean takes additive imports and suite entries shared with O1, O3-O8, O9 and O10; advisory because the edits are independent lines merged as textual glue.",
@@ -228,7 +296,9 @@ requests are wanted, set `delivery` to `pr` at kickoff.
       "id": "O3",
       "title": "Export queue, exporter seam and in-memory capture",
       "outcome": "Otel.Export defines a structured ExportError and a signal-record exporter seam plus a bounded batch queue per signal: recording enqueues without blocking, overflow follows a documented drop policy and increments a reported drop count, a background worker drains batches with configured batch size and delay, exporter failures are reported with operation and details without crashing the process, flush waits for queued and in-flight batches, and shutdown stops the worker once. Otel.Testing provides an in-memory capturing exporter and a manual clock for deterministic tests.",
-      "dependsOn": ["O1"],
+      "dependsOn": [
+        "O1"
+      ],
       "ownedPaths": [
         "Otel/Export.lean",
         "Otel/Testing.lean",
@@ -236,7 +306,10 @@ requests are wanted, set `delivery` to `pr` at kickoff.
         "test/OtelTest/Testing.lean",
         "test/OtelTest.lean"
       ],
-      "consumes": ["DATA", "CLOCK"],
+      "consumes": [
+        "DATA",
+        "CLOCK"
+      ],
       "overlap": "advisory",
       "order": 3,
       "overlapNote": "test/OtelTest.lean takes additive imports and suite entries shared with O1, O2, O4-O8, O9 and O10; advisory because the edits are independent lines merged as textual glue.",
@@ -252,7 +325,9 @@ requests are wanted, set `delivery` to `pr` at kickoff.
       "id": "O4",
       "title": "Environment configuration and resource detection",
       "outcome": "Otel.Config parses standard OTEL_* configuration into a typed config plus collected warnings: SDK disable, per-signal exporters (none, otlp, console, flat, file; comma-separated) and endpoint-gated defaults, generic and signal-specific OTLP endpoints with path rules and empty-as-unset, http/json protocol with other protocols warned and not approximated, generic and signal-specific headers and timeouts, batch size, delay, queue and timeout settings, metric export interval and timeout, console format and file settings, trace sampler always_on, always_off and traceidratio with unsupported samplers warned, service name and resource attributes with precedence. Otel.Resource builds service.name, telemetry.sdk.name/language/version and user attributes with percent-decoding.",
-      "dependsOn": ["O1"],
+      "dependsOn": [
+        "O1"
+      ],
       "ownedPaths": [
         "Otel/Config.lean",
         "Otel/Resource.lean",
@@ -260,7 +335,10 @@ requests are wanted, set `delivery` to `pr` at kickoff.
         "test/OtelTest/Resource.lean",
         "test/OtelTest.lean"
       ],
-      "consumes": ["ATTR", "SEM"],
+      "consumes": [
+        "ATTR",
+        "SEM"
+      ],
       "overlap": "advisory",
       "order": 4,
       "overlapNote": "test/OtelTest.lean takes additive imports and suite entries shared with O1-O3, O5-O8, O9 and O10; advisory because the edits are independent lines merged as textual glue.",
@@ -276,7 +354,11 @@ requests are wanted, set `delivery` to `pr` at kickoff.
       "id": "O5",
       "title": "OTLP/HTTP, console, flat and file exporters",
       "outcome": "Concrete exporters consume Otel.Config and the exporter seam: Otel.Export.OtlpHttp POSTs OTLP/JSON to each configured signal URL with configured headers and timeout through an injectable Transport seam and a default HTTP/1.1 plain-http transport over Std.Async sockets, returning structured errors for non-2xx status and transport failures; Console renders pretty text, OTLP JSON or flat JSON lines; Flat provides the documented flat-JSON row vocabulary; File writes rotating JSONL segments. Every exporter handles all three signals or reports an explicit refusal; no signal is silently ignored.",
-      "dependsOn": ["O2", "O3", "O4"],
+      "dependsOn": [
+        "O2",
+        "O3",
+        "O4"
+      ],
       "ownedPaths": [
         "Otel/Export/",
         "test/OtelTest/OtlpHttp.lean",
@@ -284,7 +366,12 @@ requests are wanted, set `delivery` to `pr` at kickoff.
         "test/OtelTest/File.lean",
         "test/OtelTest.lean"
       ],
-      "consumes": ["OTLP", "EXPORT", "CONFIG", "DATA"],
+      "consumes": [
+        "OTLP",
+        "EXPORT",
+        "CONFIG",
+        "DATA"
+      ],
       "overlap": "advisory",
       "order": 5,
       "overlapNote": "test/OtelTest.lean takes additive imports and suite entries shared with O1-O4, O6-O8, O9 and O10; advisory because the edits are independent lines merged as textual glue.",
@@ -300,14 +387,22 @@ requests are wanted, set `delivery` to `pr` at kickoff.
       "id": "O6",
       "title": "Tracing SDK",
       "outcome": "Otel.Span and Otel.Tracer provide inert and active span handles, attribute, event, link, name, status and exception recording, idempotent end, a TracerProvider configured with scope, resource, clock, sampler and export queue, explicit parent context resolution, child spans inheriting trace id and sampled flags, and sampling by always_on, always_off or traceidratio. Sampled spans are offered non-blockingly to the export queue on end; sampled-out spans carry valid context without export; inert handles are cheap and safe no-ops.",
-      "dependsOn": ["O3"],
+      "dependsOn": [
+        "O3"
+      ],
       "ownedPaths": [
         "Otel/Span.lean",
         "Otel/Tracer.lean",
         "test/OtelTest/Trace.lean",
         "test/OtelTest.lean"
       ],
-      "consumes": ["ATTR", "TCTX", "CLOCK", "DATA", "EXPORT"],
+      "consumes": [
+        "ATTR",
+        "TCTX",
+        "CLOCK",
+        "DATA",
+        "EXPORT"
+      ],
       "overlap": "advisory",
       "order": 6,
       "overlapNote": "test/OtelTest.lean takes additive imports and suite entries shared with O1-O5, O7, O8, O9 and O10; advisory because the edits are independent lines merged as textual glue.",
@@ -323,14 +418,22 @@ requests are wanted, set `delivery` to `pr` at kickoff.
       "id": "O7",
       "title": "Logging SDK",
       "outcome": "Otel.Log defines OTel severity numbers and text with trace through fatal helpers, a Logger and LoggerProvider bound to scope, resource, clock and export queue, records with structured body, attributes, explicit or clock-supplied timestamps, observed time and optional SpanContext trace and span correlation fields, non-blocking delivery to the export queue and inert no-op handles.",
-      "dependsOn": ["O3"],
+      "dependsOn": [
+        "O3"
+      ],
       "ownedPaths": [
         "Otel/Log.lean",
         "Otel/Log/",
         "test/OtelTest/Log.lean",
         "test/OtelTest.lean"
       ],
-      "consumes": ["ATTR", "TCTX", "CLOCK", "DATA", "EXPORT"],
+      "consumes": [
+        "ATTR",
+        "TCTX",
+        "CLOCK",
+        "DATA",
+        "EXPORT"
+      ],
       "overlap": "advisory",
       "order": 7,
       "overlapNote": "test/OtelTest.lean takes additive imports and suite entries shared with O1-O6, O8, O9 and O10; advisory because the edits are independent lines merged as textual glue.",
@@ -346,14 +449,21 @@ requests are wanted, set `delivery` to `pr` at kickoff.
       "id": "O8",
       "title": "Metrics SDK",
       "outcome": "Otel.Metrics provides Counter, UpDownCounter, Histogram with explicit bucket bounds and Gauge instruments from a MeterProvider bound to scope, resource, clock, temporality and export queue. It aggregates cumulative and delta sums, gauge last values, and histogram count, sum, min, max and bucket counts with attribute-order-insensitive grouping, collects on flush and on the configured interval, resets delta state at collection, and offers MetricData non-blockingly to the export queue; when unconfigured it yields inert no-op instruments.",
-      "dependsOn": ["O3"],
+      "dependsOn": [
+        "O3"
+      ],
       "ownedPaths": [
         "Otel/Metrics.lean",
         "Otel/Metrics/",
         "test/OtelTest/Metrics.lean",
         "test/OtelTest.lean"
       ],
-      "consumes": ["ATTR", "CLOCK", "DATA", "EXPORT"],
+      "consumes": [
+        "ATTR",
+        "CLOCK",
+        "DATA",
+        "EXPORT"
+      ],
       "overlap": "advisory",
       "order": 8,
       "overlapNote": "test/OtelTest.lean takes additive imports and suite entries shared with O1-O7, O9 and O10; advisory because the edits are independent lines merged as textual glue.",
@@ -369,15 +479,26 @@ requests are wanted, set `delivery` to `pr` at kickoff.
       "id": "O9",
       "title": "LeanIn ambient context, span combinators and propagation",
       "outcome": "Otel.LeanIn converts between Otel.SpanContext and LeanIn.TraceContext carried in Task.Local.traceContext, setting the legacy trace string to the same W3C traceparent with documented precedence. It provides withSpan and inSpan combinators for Task.Async and EAsync that start and end spans, install the child context through Async.withLocal so compiled async def machines and awaited op contexts observe it, record error status and exceptions on raise, and restore the enclosing Local; a Pinned wrapper using the pinned route's propagated Local; a helper for reading the active context inside compiled machines; a wrapper for Service handlers that seeds per-entry Local through HandlerWithLocal, Service.handlerWithLocal and Service.newWithLocal; and header-agnostic W3C traceparent and tracestate extract and inject helpers. No-op handles remain safe.",
-      "dependsOn": ["O6", "O7", "O8"],
+      "dependsOn": [
+        "O6",
+        "O7",
+        "O8"
+      ],
       "ownedPaths": [
         "Otel/LeanIn.lean",
-        "Otel/LeanIn/",
+        "Otel/LeanIn",
         "test/OtelTest/LeanIn.lean",
-        "test/OtelTest/LeanIn/",
-        "test/OtelTest.lean"
+        "test/OtelTest/LeanIn",
+        "test/OtelTest.lean",
+        "test/lakefile.toml",
+        "test/OtelTest/Foundation.lean"
       ],
-      "consumes": ["TCTX", "TRACE", "LOG", "METRICS"],
+      "consumes": [
+        "TCTX",
+        "TRACE",
+        "LOG",
+        "METRICS"
+      ],
       "overlap": "advisory",
       "order": 9,
       "overlapNote": "test/OtelTest.lean takes additive imports and suite entries shared with O1-O8 and O10; advisory because the edits are independent lines merged as textual glue.",
@@ -393,7 +514,13 @@ requests are wanted, set `delivery` to `pr` at kickoff.
       "id": "O10",
       "title": "Installation entry point, collector end-to-end check and docs",
       "outcome": "Otel.Install turns parsed configuration and resources into a telemetry bundle of Tracer, Logger and Meter over the configured exporters and queues, with flush and shutdown, inert handles and a reported warning when disabled or no exporter is configured, and per-signal enablement honouring empty-as-unset and signal-specific endpoints. An end-to-end check drives a LeanIn program against a loopback HTTP collector and verifies one span, one correlated log and one metric arrive on /v1/traces, /v1/logs and /v1/metrics with resource, scope, hex ids and int64 strings. Otel.lean re-exports the full public API and README.md documents installation, environment variables, sidecar wiring, export semantics and explicit versus ambient context.",
-      "dependsOn": ["O5", "O6", "O7", "O8", "O9"],
+      "dependsOn": [
+        "O5",
+        "O6",
+        "O7",
+        "O8",
+        "O9"
+      ],
       "ownedPaths": [
         "Otel/Install.lean",
         "Otel.lean",
@@ -403,7 +530,17 @@ requests are wanted, set `delivery` to `pr` at kickoff.
         "test/OtelTest/Collector.lean",
         "test/OtelTest/E2E.lean"
       ],
-      "consumes": ["ATTR", "DATA", "CONFIG", "EXPORT", "EXPORTERS", "TRACE", "LOG", "METRICS", "LEANIN"],
+      "consumes": [
+        "ATTR",
+        "DATA",
+        "CONFIG",
+        "EXPORT",
+        "EXPORTERS",
+        "TRACE",
+        "LOG",
+        "METRICS",
+        "LEANIN"
+      ],
       "overlap": "advisory",
       "order": 10,
       "overlapNote": "Otel.lean takes additive re-export lines shared with O1 and test/OtelTest.lean additive suite entries shared with O1-O8 and O9; advisory because the edits are independent lines merged as textual glue.",
