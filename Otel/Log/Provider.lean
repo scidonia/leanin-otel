@@ -8,7 +8,7 @@ import Otel.Export.File
 
 /-!
 Logger providers binding log handles to a resource, clock and optional export queue, plus the
-built-in stdout, stderr, rotating file and OTLP log sinks wrapping the existing exporters.
+built-in stdout, stderr, rotating file and backend-provided OTLP log sink constructors.
 -/
 
 namespace Otel

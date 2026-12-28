@@ -45,6 +45,11 @@ constructors and an `IO Unit` shutdown. `Otel.Otlp.backends` is the one list an 
 passes to `Otel.Install.Options.otlpBackends`; it contains the HTTP backend (advertising
 `http/json` and `http/protobuf`) and the gRPC backend (advertising `grpc`).
 
+When `Options.otlpBackends` is left at its empty default and a signal requests `otlp`,
+installation emits an `unlinkedProtocol` install warning naming the signal and resolved protocol,
+adds no OTLP exporter for that signal, and still builds any configured console, flat or file
+exporters.
+
 The gRPC backend starts one `Otel.Grpc.Client` per session, owning one `GrpcLeanin` channel and
 executor shared by all three signal exporters and any OTLP log sink built from the session. Its
 session shutdown closes that client exactly once, and `Otel.Grpc.Client.close` is idempotent.
