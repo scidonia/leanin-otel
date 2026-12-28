@@ -782,6 +782,68 @@ private def checkMetricEncoding (h : Harness) : IO Unit := do
     ])
     (some [("one", [("s1", ["sumA", "sumC"]), ("s2", ["histD"])]), ("two", [("s2", ["gaugeB"])])])
 
+private def checkOtlpEdgeEncoding (h : Harness) : IO Unit := do
+  let edgeSpan : Otel.SpanData :=
+    { ctx := { traceId := Otel.TraceId.zero, spanId := Otel.SpanId.zero }
+      name := "edge"
+      startUnixNano := 0
+      endUnixNano := 0
+      attributes := [
+        ("arr", Otel.Value.array []),
+        ("kv", Otel.Value.kvlist []),
+        ("bin0", Otel.Value.bytes []),
+        ("bin1", Otel.Value.bytes [1])
+      ] }
+  checkEq h "trace edge empty containers golden"
+    (Otel.Otlp.encodeTraces [edgeSpan])
+    "{\"resourceSpans\":[{\"resource\":{\"attributes\":[]},\"scopeSpans\":[{\"scope\":{\"name\":\"\",\"version\":\"\",\"attributes\":[]},\"spans\":[{\"traceId\":\"00000000000000000000000000000000\",\"spanId\":\"0000000000000000\",\"traceState\":\"\",\"flags\":0,\"name\":\"edge\",\"kind\":\"SPAN_KIND_INTERNAL\",\"startTimeUnixNano\":\"0\",\"endTimeUnixNano\":\"0\",\"attributes\":[{\"key\":\"arr\",\"value\":{\"arrayValue\":{\"values\":[]}}},{\"key\":\"kv\",\"value\":{\"kvlistValue\":{\"values\":[]}}},{\"key\":\"bin0\",\"value\":{\"bytesValue\":\"\"}},{\"key\":\"bin1\",\"value\":{\"bytesValue\":\"AQ==\"}}],\"events\":[],\"links\":[],\"status\":{\"code\":\"STATUS_CODE_UNSET\",\"message\":\"\"}}]}]}]}"
+  let edgeFirst := firstSpan? edgeSpan
+  checkEq h "trace zero trace id hex"
+    (edgeFirst.bind (fun s => nestedStr? s ["traceId"]))
+    (some "00000000000000000000000000000000")
+  checkEq h "trace zero span id hex"
+    (edgeFirst.bind (fun s => nestedStr? s ["spanId"]))
+    (some "0000000000000000")
+  let edgeAttr? (key : String) : Option Lean.Json :=
+    edgeFirst.bind (fun s => attrValue? s key)
+  checkEq h "anyvalue empty array values length"
+    ((((edgeAttr? "arr").bind (fun v =>
+      (jObj? v "arrayValue").bind (fun av => jObj? av "values"))).bind jArr?).map List.length)
+    (some 0)
+  checkEq h "anyvalue empty kvlist values length"
+    ((((edgeAttr? "kv").bind (fun v =>
+      (jObj? v "kvlistValue").bind (fun kv => jObj? kv "values"))).bind jArr?).map List.length)
+    (some 0)
+  let valueSpan (v : Otel.Value) : Otel.SpanData :=
+    { ctx := { traceId := Otel.TraceId.zero, spanId := Otel.SpanId.zero }
+      name := "v"
+      startUnixNano := 0
+      endUnixNano := 0
+      attributes := [("v", v)] }
+  let valueJson? (v : Otel.Value) : Option Lean.Json :=
+    (firstSpan? (valueSpan v)).bind (fun s => attrValue? s "v")
+  let bytesValue? (bs : List UInt8) : Option String :=
+    (valueJson? (Otel.Value.bytes bs)).bind (fun v => (jObj? v "bytesValue").bind jStr?)
+  checkEq h "bytes value length 0 base64" (bytesValue? []) (some "")
+  checkEq h "bytes value length 1 base64" (bytesValue? [1]) (some "AQ==")
+  checkEq h "bytes value length 2 base64" (bytesValue? [1, 2]) (some "AQI=")
+  checkEq h "bytes value length 3 base64" (bytesValue? [1, 2, 3]) (some "AQID")
+  let zeroLog : Otel.LogRecord :=
+    { timeUnixNano := 0
+      observedTimeUnixNano := 0
+      severityNumber := 0
+      severityText := "z"
+      body := Otel.Value.string ""
+      spanContext := some { traceId := Otel.TraceId.zero, spanId := Otel.SpanId.zero } }
+  checkEq h "log zero trace id hex"
+    ((firstLog? zeroLog).bind (fun l => nestedStr? l ["traceId"]))
+    (some "00000000000000000000000000000000")
+  checkEq h "log zero span id hex"
+    ((firstLog? zeroLog).bind (fun l => nestedStr? l ["spanId"]))
+    (some "0000000000000000")
+  checkEq h "log zero flags present"
+    (((firstLog? zeroLog).bind (fun l => jObj? l "flags")).isSome) true
+
 /-- JSON wire-shape checks for the public `Otel.Json.render` encoder. -/
 def checkOtlp (h : Harness) : IO Unit := do
   checkEq h "json null" (Otel.Json.render .null) "null"
@@ -824,5 +886,6 @@ def checkOtlp (h : Harness) : IO Unit := do
   checkTraceEncoding h
   checkLogEncoding h
   checkMetricEncoding h
+  checkOtlpEdgeEncoding h
 
 end OtelTest
