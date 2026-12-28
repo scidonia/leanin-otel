@@ -17,6 +17,7 @@ structure LoggerProvider where
   resource : Resource
   clock : Clock
   queue : Option (ExportQueue LogRecord)
+  sinks : List LogSink := []
 
 namespace LoggerProvider
 
@@ -29,12 +30,19 @@ def new (resource : Resource) (queue : ExportQueue LogRecord)
 def noop (resource : Resource := {}) : LoggerProvider :=
   { resource := resource, clock := Clock.fixed 0, queue := none }
 
-/-- Bound a logger to the provider's resource, clock and export queue under the given scope. -/
+/-- Create a provider that fans log records out to the given sinks over an optional clock. -/
+def withSinks (resource : Resource) (sinks : List LogSink)
+    (clock : Clock := Clock.system) : LoggerProvider :=
+  { resource := resource, clock := clock, queue := none, sinks := sinks }
+
+/-- Bound a logger to the provider's resource, clock, export queue and sinks under the given
+scope. -/
 def logger (provider : LoggerProvider) (scope : Scope := {}) : Logger :=
   { scope := scope
     resource := provider.resource
     clock := provider.clock
-    queue := provider.queue }
+    queue := provider.queue
+    sinks := provider.sinks }
 
 end LoggerProvider
 
