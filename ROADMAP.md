@@ -45,9 +45,10 @@ file exporters cover local use.
   checks live in the `test/` Lake package and run with `nix develop -c lake test`; the collector
   gate is `nix develop -c lake build && nix develop -c lake test`. All production modules build
   with `warningAsError`. O9 shares `test/lakefile.toml` (LeanIn native externs and precompiled
-  test modules) and `test/OtelTest/Foundation.lean` (the F11 import audit permits LeanIn imports
-  only in `Otel/LeanIn.lean` and `Otel/LeanIn/`) with O1; the ownership decision is recorded as
-  amendment revision 2.
+  test modules), `test/OtelTest/Foundation.lean` (the F11 import audit permits LeanIn imports
+  only in `Otel/LeanIn.lean` and `Otel/LeanIn/`) and `AGENTS.md` (the LeanIn import reservation
+  and contract-suite location wording are updated once O9 exists) with O1; the ownership
+  decisions are recorded as amendment revisions 2 and 3.
 
 ## LeanIn baseline
 
@@ -95,6 +96,38 @@ requests are wanted, set `delivery` to `pr` at kickoff.
             "test/OtelTest.lean",
             "test/lakefile.toml",
             "test/OtelTest/Foundation.lean"
+          ],
+          "basis": "shared-surface"
+        }
+      ]
+    },
+    {
+      "revision": 3,
+      "source": "#proposal",
+      "reason": "Share AGENTS.md with O9 to correct stale LeanIn import reservation and test suite location claims after O9 introduces Otel/LeanIn and nested LeanIn suites.",
+      "changes": [
+        {
+          "item": "O9",
+          "field": "ownedPaths",
+          "kind": "ownership",
+          "from": [
+            "Otel/LeanIn.lean",
+            "Otel/LeanIn",
+            "test/OtelTest/LeanIn.lean",
+            "test/OtelTest/LeanIn",
+            "test/OtelTest.lean",
+            "test/lakefile.toml",
+            "test/OtelTest/Foundation.lean"
+          ],
+          "to": [
+            "Otel/LeanIn.lean",
+            "Otel/LeanIn",
+            "test/OtelTest/LeanIn.lean",
+            "test/OtelTest/LeanIn",
+            "test/OtelTest.lean",
+            "test/lakefile.toml",
+            "test/OtelTest/Foundation.lean",
+            "AGENTS.md"
           ],
           "basis": "shared-surface"
         }
@@ -491,7 +524,8 @@ requests are wanted, set `delivery` to `pr` at kickoff.
         "test/OtelTest/LeanIn",
         "test/OtelTest.lean",
         "test/lakefile.toml",
-        "test/OtelTest/Foundation.lean"
+        "test/OtelTest/Foundation.lean",
+        "AGENTS.md"
       ],
       "consumes": [
         "TCTX",
