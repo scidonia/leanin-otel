@@ -11,4 +11,5 @@ public import Otel.Span
 public import Otel.Tracer
 public import Otel.Log
 public import Otel.Metrics
+public import Otel.Observer
 public import Otel.LeanIn
