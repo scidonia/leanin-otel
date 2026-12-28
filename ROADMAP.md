@@ -46,6 +46,9 @@ The 0.1 and 0.2 deliveries remain in git history.
   and run together: the pin/Pinned migration owns no shared file with the configuration and
   backend seam. X2 consumes both results and owns the package move; F1 then proves the exact
   final package composition and documents it, so it cannot be sliced before X2 lands.
+- X1 shares `Otel/Export/OtlpHttp.lean` with B1 (amendment revision 2) to add the
+  `Protocol.grpc` refusal arm required by the shared protocol type; the concurrent edits are
+  advisory and resolved by the conductor if textual glue is needed.
 
 ## Kickoff parameters
 
@@ -55,6 +58,46 @@ gate `nix develop -c lake build && nix develop -c lake test`.
 ```json
 {
   "version": 2,
+  "amendments": [
+    {
+      "revision": 2,
+      "source": "#proposal",
+      "reason": "X1 adds Protocol.grpc in Otel/Config.lean; the exhaustive protocol match in Otel/Export/OtlpHttp.lean must also add a refusal arm for grpc",
+      "changes": [
+        {
+          "item": "X1",
+          "field": "ownedPaths",
+          "kind": "ownership",
+          "from": [
+            "Otel/Config.lean",
+            "Otel/Install.lean",
+            "Otel/Export/Backend.lean",
+            "Otel/Export/OtlpHttpBackend.lean",
+            "Otel/Log/Provider.lean",
+            "test/OtelTest/Config.lean",
+            "test/OtelTest/Install.lean",
+            "test/OtelTest/Backend.lean",
+            "test/OtelTest/Log.lean",
+            "test/OtelTest.lean"
+          ],
+          "to": [
+            "Otel/Config.lean",
+            "Otel/Install.lean",
+            "Otel/Export/Backend.lean",
+            "Otel/Export/OtlpHttpBackend.lean",
+            "Otel/Export/OtlpHttp.lean",
+            "Otel/Log/Provider.lean",
+            "test/OtelTest/Config.lean",
+            "test/OtelTest/Install.lean",
+            "test/OtelTest/Backend.lean",
+            "test/OtelTest/Log.lean",
+            "test/OtelTest.lean"
+          ],
+          "basis": "shared-surface"
+        }
+      ]
+    }
+  ],
   "collector": "dag/otel-0.3",
   "base": "main",
   "merge": "merge",
@@ -146,6 +189,7 @@ gate `nix develop -c lake build && nix develop -c lake test`.
         "Otel/Install.lean",
         "Otel/Export/Backend.lean",
         "Otel/Export/OtlpHttpBackend.lean",
+        "Otel/Export/OtlpHttp.lean",
         "Otel/Log/Provider.lean",
         "test/OtelTest/Config.lean",
         "test/OtelTest/Install.lean",
