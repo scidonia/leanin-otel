@@ -10,10 +10,16 @@
 - The API package `leanin-otel-api` under `packages/api` exposes the emission API (types,
   handles, W3C helpers, LeanIn integration and queue handle shape) and requires only pinned
   LeanIn; it must not depend on exporters, `Otel.Install`, `sc-http-lean` or `leanin-grpc`.
-- The optional gRPC client package `leanin-otel-grpc` under `packages/grpc` is a standalone
-  Lake package pinned to the published `leanin-grpc` release, with its own `lakefile.lean`,
-  `lake-manifest.json` and `lean-toolchain`; no core package depends on it. See
-  `packages/grpc/README.md`.
+- The optional gRPC package `leanin-otel-grpc` under `packages/grpc` provides OTLP/gRPC
+  exporters for traces, logs and metrics over one reused `GrpcLeanin` channel
+  (`Otel.Grpc.Client`, `Otel.Grpc.tracesExporter`/`logsExporter`/`metricsExporter`) and
+  package-local OTLP/gRPC environment configuration (`Otel.Grpc.Config`: `grpc` protocol,
+  default port `4317`, cleartext h2c and TLS). It is a standalone Lake package pinned to the
+  published `leanin-grpc` release, with its own `lakefile.lean`, `lake-manifest.json` and
+  `lean-toolchain`; it requires the root `leanin-otel` package by path for the
+  `Otel.Otlp.Protobuf` encoders and `Otel.Export` interfaces, while the root and API packages
+  never depend on it. Root `Otel.Config` and `Otel.Install` remain OTLP-over-HTTP only;
+  OTLP/gRPC uses the package-local configuration and exporters. See `packages/grpc/README.md`.
 - The core package libraries (`Otel.LeanIn` in `packages/api` and `Otel.Install` at the root)
   are built with `warningAsError` enabled on the package, and `packages/grpc/lakefile.lean`
   sets `warningAsError` for the optional package.

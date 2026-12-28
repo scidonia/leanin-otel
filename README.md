@@ -1,7 +1,7 @@
 # leanin-otel
 
 This repository provides three Lean 4 Lake packages: two provide OpenTelemetry traces, logs and
-metrics for LeanIn programs, and the third is an optional gRPC client package:
+metrics for LeanIn programs, and the third is an optional OTLP/gRPC exporter package:
 
 - `leanin-otel-api` under `packages/api` provides the dependency-light emission API:
   - an immutable telemetry model (`Otel.Value`, `Otel.Attributes`, `Otel.TraceContext`,
@@ -31,8 +31,12 @@ metrics for LeanIn programs, and the third is an optional gRPC client package:
   - an installation entry point (`Otel.Install`) that turns configuration and a resource into
     a `Telemetry` bundle;
   - test helpers (`Otel.Testing`).
-- `leanin-otel-grpc` under `packages/grpc` is an optional standalone Lake package for gRPC
-  clients, pinned to the published `leanin-grpc` release; see
+- `leanin-otel-grpc` under `packages/grpc` is an optional standalone Lake package providing
+  OTLP/gRPC exporters for traces, logs and metrics over one reused `GrpcLeanin` channel
+  (`Otel.Grpc.tracesExporter`/`logsExporter`/`metricsExporter` over the root
+  `Otel.Otlp.Protobuf` encoders and an opaque `Otel.Grpc.Client`), with package-local
+  OTLP/gRPC environment configuration (`Otel.Grpc.Config`: `grpc` protocol, default port
+  `4317`, cleartext h2c and TLS); it is pinned to the published `leanin-grpc` release. See
   [packages/grpc/README.md](packages/grpc/README.md). Neither `leanin-otel-api` nor root
   `leanin-otel` depends on it.
 
@@ -861,11 +865,15 @@ attributes `[]`).
 
 ## Limits
 
-- **Protocol:** OTLP over HTTP/1.1 supports both `http/json` (default) and `http/protobuf`
-  (proto3 wire format for traces, logs and metrics). OTLP/gRPC and TLS are not implemented;
-  the protobuf encoder is pure Lean and adds no gRPC or TLS dependency. An unsupported
-  protocol value produces a warning and omits the affected OTLP exporter rather than
-  approximating it.
+- **Protocol (root SDK):** OTLP over HTTP/1.1 supports both `http/json` (default) and
+  `http/protobuf` (proto3 wire format for traces, logs and metrics). Root `Otel.Config` and
+  `Otel.Install` support only those HTTP protocols; OTLP/gRPC and TLS are not implemented in
+  the root SDK, whose protobuf encoder is pure Lean and adds no gRPC or TLS dependency. The
+  optional `packages/grpc` package provides OTLP/gRPC exporters for traces, logs and metrics
+  with cleartext h2c and TLS configuration (see
+  [packages/grpc/README.md](packages/grpc/README.md)); the root packages do not depend on it.
+  An unsupported protocol value produces a warning and omits the affected OTLP exporter
+  rather than approximating it.
 - **Default transport:** plain `http://` only, with host restricted to IPv4 literals or
   `localhost` (resolved to `127.0.0.1`). There is no default HTTPS, DNS hostname, IPv6 or
   userinfo support; other schemes and hosts require an injected
