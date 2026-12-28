@@ -48,7 +48,9 @@ file exporters cover local use.
   test modules), `test/OtelTest/Foundation.lean` (the F11 import audit permits LeanIn imports
   only in `Otel/LeanIn.lean` and `Otel/LeanIn/`) and `AGENTS.md` (the LeanIn import reservation
   and contract-suite location wording are updated once O9 exists) with O1; the ownership
-  decisions are recorded as amendment revisions 2 and 3.
+  decisions are recorded as amendment revisions 2 and 3. O10 also shares `AGENTS.md` to narrow
+  the test wording: tests may use loopback sockets and local temporary directories but never
+  external network or external state; recorded as amendment revision 4.
 
 ## LeanIn baseline
 
@@ -127,6 +129,38 @@ requests are wanted, set `delivery` to `pr` at kickoff.
             "test/OtelTest.lean",
             "test/lakefile.toml",
             "test/OtelTest/Foundation.lean",
+            "AGENTS.md"
+          ],
+          "basis": "shared-surface"
+        }
+      ]
+    },
+    {
+      "revision": 4,
+      "source": "#proposal",
+      "reason": "Share AGENTS.md with O10 to narrow the test network/filesystem claim: loopback sockets and local temp directories are used, external network and external state are forbidden.",
+      "changes": [
+        {
+          "item": "O10",
+          "field": "ownedPaths",
+          "kind": "ownership",
+          "from": [
+            "Otel/Install.lean",
+            "Otel.lean",
+            "README.md",
+            "test/OtelTest.lean",
+            "test/OtelTest/Install.lean",
+            "test/OtelTest/Collector.lean",
+            "test/OtelTest/E2E.lean"
+          ],
+          "to": [
+            "Otel/Install.lean",
+            "Otel.lean",
+            "README.md",
+            "test/OtelTest.lean",
+            "test/OtelTest/Install.lean",
+            "test/OtelTest/Collector.lean",
+            "test/OtelTest/E2E.lean",
             "AGENTS.md"
           ],
           "basis": "shared-surface"
@@ -562,7 +596,8 @@ requests are wanted, set `delivery` to `pr` at kickoff.
         "test/OtelTest.lean",
         "test/OtelTest/Install.lean",
         "test/OtelTest/Collector.lean",
-        "test/OtelTest/E2E.lean"
+        "test/OtelTest/E2E.lean",
+        "AGENTS.md"
       ],
       "consumes": [
         "ATTR",
