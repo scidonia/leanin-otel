@@ -19,8 +19,9 @@ protocol-adapter telemetry contract. The 0.1 delivery remains in git history.
   `Otel.Otlp.Protobuf` (amendment revision 3). A2 shares `test/OtelTest/Collector.lean` and
   `test/OtelTest/E2E.lean` with its existing `test/OtelTest/Install.lean` ownership to qualify
   the caller references made ambiguous by the new API `Otel.Telemetry` export (amendments
-  revisions 4 and 5). U1 shares `README.md` to update the package count, dev-shell tool list
-  and pin-file inventory for the third `packages/grpc` package (amendment revision 6).
+  revisions 4 and 5). U1 shares `README.md` and `AGENTS.md` to update the package count,
+  dev-shell tool list, pin-file inventory, package guidance and gate claims for the third
+  `packages/grpc` package (amendments revisions 6 and 7).
 - **Late binding without abandoning explicit handles.** The API package provides inert defaults
   and an explicit optional global/current telemetry slot that `Otel.Install` can populate at
   startup. Explicit handles remain the deterministic path for tests and embedding and override
@@ -247,6 +248,32 @@ gate `nix develop -c lake build && nix develop -c lake test`.
             "flake.nix",
             "flake.lock",
             "README.md"
+          ],
+          "basis": "shared-surface"
+        }
+      ]
+    },
+    {
+      "revision": 7,
+      "source": "#proposal",
+      "reason": "U1 adds packages/grpc and its toolchain/manifests; AGENTS.md's package/manifest/gate claims are stale and U1 wiki must update them",
+      "changes": [
+        {
+          "item": "U1",
+          "field": "ownedPaths",
+          "kind": "ownership",
+          "from": [
+            "packages/grpc",
+            "flake.nix",
+            "flake.lock",
+            "README.md"
+          ],
+          "to": [
+            "packages/grpc",
+            "flake.nix",
+            "flake.lock",
+            "README.md",
+            "AGENTS.md"
           ],
           "basis": "shared-surface"
         }
@@ -567,7 +594,8 @@ gate `nix develop -c lake build && nix develop -c lake test`.
         "packages/grpc",
         "flake.nix",
         "flake.lock",
-        "README.md"
+        "README.md",
+        "AGENTS.md"
       ],
       "profile": "Standard",
       "workflow": "build-first",
