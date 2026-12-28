@@ -311,3 +311,96 @@ without invoking a build).
 
 **Why.** The extracted package must own the HTTP/TLS transport and exporter behavior and its
 migrated loopback/TLS suite must remain green independent of root transport dependencies.
+
+### PINS1 — Package provenance pins, README pin table, toolchain and duplicate-parser absence
+
+**Actor.** An external repository verifier/CI reader invoking the package pin check.
+
+**Boundary.** `packages/otlp/tests/check_pins.py` reading `packages/otlp/lake-manifest.json`,
+`packages/otlp/README.md`, `packages/otlp/lean-toolchain`, root `lean-toolchain`, and repository
+paths under `packages/`, invoked from the repository root. The check reads files only; it uses no
+network, clock, randomness, build tool, subprocess, or external state.
+
+**Given.** A checkout containing `packages/otlp/lake-manifest.json`, the `packages/otlp/README.md`
+pin table, the package and root toolchain files, no `packages/grpc` directory, and no
+`Otel/Grpc/Config.lean` file.
+
+**When.** The verifier runs
+`cd <repository root> && nix develop -c python3 packages/otlp/tests/check_pins.py` from the
+repository root.
+
+**Then.**
+
+- The manifest top-level package name is `«leanin-otel-otlp»`; its direct git entries are exactly
+  `«leanin-grpc»` (`v0.2.1`, rev `9e0ff3af072a168b3a8003281e93884e581eb06c`), `http` (`v0.34.3`,
+  rev `e51a749c06958cfa45f1b640d670bad9dcec1b6e`), `«transport-leanin»` (`v0.34.3`, same rev,
+  subdir `packages/transport-leanin`), `«transport-std»` (`v0.34.3`, same rev, subdir
+  `packages/transport-std`, non-inherited), `leanin` (`v0.36.0`, rev
+  `02b5feb520ee03e2a33eef7cb38591c84be6e70a`), `sc_tls` (`v0.9.0`, rev
+  `d6496a88f9a08288b9fb418a40144095175deb86`), and `protobuf` (`v0.4.0`, rev
+  `406da521c0ebb47207be28e3d9ef738de95a4dd3`); inherited `binary` is a git entry at rev
+  `c1adb7380ea3a538cd800bc5974a1fa05d8b488e`; the path entries are root `«leanin-otel»` at
+  `../..`, inherited `«leanin-core»`, and inherited `«leanin-otel-api»` at `../../packages/api`.
+- Every manifest `inputRev`/`rev` matches its tag and commit, and the `packages/otlp/README.md`
+  pin table has no duplicate rows and matches the manifest row-by-row (label, tag, commit,
+  manifest `inputRev`/`rev`, including the transitive `binary` entry).
+- `packages/otlp/lean-toolchain` and root `lean-toolchain` are `leanprover/lean4:v4.35.0`.
+- `packages/grpc` is absent and no file ending `Otel/Grpc/Config.lean` exists anywhere in the
+  checkout.
+- Same-run detector controls: the path detector positively finds existing
+  `packages/otlp/lakefile.lean` and `Otel/Grpc/Client.lean`, reports a synthetic sentinel path
+  absent, and `is_grpc_config_path` matches a synthetic `Otel/Grpc/Config.lean` path while
+  rejecting `Otel/Grpc/Client.lean`.
+- The script prints `PASS PINS1` and exits 0 only when all relations hold; any violation prints
+  `FAIL PINS1: <detail>` and exits 1, reported as a failed assertion rather than a parse crash.
+
+**Why.** The combined package's released provenance pins, README pin table, toolchain, and
+deletion of the duplicate gRPC parser/config must remain verifiable after `packages/grpc`
+removal.
+
+### GATES1 — Package checks green independently
+
+**Actor.** A CI/developer verifier invoking the repository and optional-package build/test gates.
+
+**Boundary.** Process invocations from the repository root and package directories using the
+listed commands: root `nix develop -c lake build` and `nix develop -c lake test`; `cd packages/otlp && nix develop ../.. -c lake build` and `nix develop ../.. -c lake test`; `cd packages/api && nix develop ../.. -c lake build`; `cd test/api-consumer && nix develop ../.. -c lake build`; `cd packages/journald && nix develop ../.. -c lake build`, `nix develop ../.. -c lake test`, and `nix develop ../.. -c python3 tests/check_isolation.py`; and pin checks `nix develop -c python3 tests/http/check_pins.py`, `nix develop -c python3 tests/http/check_transport_structure.py`, and `nix develop -c python3 packages/otlp/tests/check_pins.py`. The verifier script observes exit codes, `ALL SUITES OK` / `PASS` rows, and absence of `FAIL` lines per command; it uses no external network beyond loopback fixtures and performs no edits.
+
+**Given.** A checkout containing the materialized root, `packages/api`, `packages/otlp`,
+`packages/journald` and test consumer packages with their dependency libraries and loopback
+fixtures, and local build caches.
+
+**When.** The verifier runs
+`cd <repository root> && nix develop -c python3 packages/otlp/tests/scenarios/check_s3_gates.py`,
+which first checks layout prerequisites and then sequentially runs the gate commands with cwd per
+package, capturing exit status and output summary, and reports one `PASS`/`FAIL` row per command.
+
+**Then.**
+
+- Layout prerequisites: `lakefile.lean`, `test/lakefile.toml`, `test/api-consumer/lakefile.toml`,
+  `packages/api/lakefile.lean`, `packages/journald/tests/check_isolation.py`,
+  `packages/otlp/lakefile.lean`, `packages/otlp/lean-toolchain`, and
+  `packages/otlp/lake-manifest.json` exist; `packages/grpc` is absent.
+- Every gate command exits 0; root `lake test` output ends with `ALL SUITES OK` and has no line
+  starting `FAIL `; `packages/otlp` `lake test` output includes exact lines `PASS SMOKE-ECHO`,
+  `PASS SMOKE-EMPTY`, `PASS CONFIG1`, `PASS EXPORT1`, `PASS BACKEND1`, `PASS ERROR1`,
+  `PASS DEADLINE1`, `PASS CANCEL1`, `PASS EMPTY1`, `PASS TLS1`, ends with `ALL SUITES OK`, has no
+  line starting `FAIL `, and parses suite rows `suite otlphttp: ok (<n> checks)`,
+  `suite collector: ok (<n> checks)`, `suite e2e: ok (<n> checks)`,
+  `suite backend: ok (<n> checks)`, `suite install: ok (<n> checks)`,
+  `suite console: ok (<n> checks)`, and `suite protobuf: ok (<n> checks)` each with a positive
+  check count; `packages/journald` `check_isolation.py` exits 0 with exact line
+  `PASS ISOLATION1` and no `FAIL ` line, and its build/test commands exit 0; API and
+  api-consumer builds exit 0; all three pin/structure checks exit 0 with no `FAIL ` lines and the
+  package pin check prints exact line `PASS PINS1`.
+- Any command failure reports one `FAIL <command>: exit=<status> detail=<detail>` row; missing
+  layout prerequisites report `FAIL layout prerequisite ...` rows and skip the gate commands, and
+  the script exits nonzero.
+- Same-run detector controls: the path detector positively finds existing `lakefile.lean`,
+  `test/lakefile.toml`, `packages/api/lakefile.lean`,
+  `packages/journald/tests/check_isolation.py`, and `packages/journald/lakefile.lean` and reports
+  a synthetic sentinel path absent; the process result parser positively parses control lines
+  `PASS SMOKE-ECHO`, `PASS PINS1`, `suite control: ok (3 checks)`, and `ALL SUITES OK` and
+  flags a control `FAIL ` line.
+
+**Why.** The root gate plus the API, OTLP and journald package checks must remain green
+independently with the new package layout and moved checks.

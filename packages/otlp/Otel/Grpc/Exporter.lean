@@ -11,7 +11,7 @@ OTLP/gRPC exporters for traces, logs and metrics over one shared, reused channel
 Each constructor takes an opaque `Client` created by `Client.new` and the resolved shared
 `Otel.Config`, validates the signal's enabled flag, protocol (`grpc`), endpoint agreement with
 the shared channel, metadata headers, and TLS settings, and returns an `Exporter` whose `export`
-encodes the batch with the root `Otel.Otlp.Protobuf` encoders and sends one `GrpcLeanin.unary`
+encodes the batch with the `Otel.Otlp.Protobuf` encoders and sends one `GrpcLeanin.unary`
 call on the shared channel. Construction refuses with `operation = "configure"` rather than
 returning a silent no-op exporter.
 -/

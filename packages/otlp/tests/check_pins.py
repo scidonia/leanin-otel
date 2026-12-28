@@ -11,6 +11,10 @@ ROOT = os.path.dirname(
 )
 MANIFEST = os.path.join(ROOT, "packages", "otlp", "lake-manifest.json")
 README = os.path.join(ROOT, "packages", "otlp", "README.md")
+PACKAGE_ROOT = os.path.join(ROOT, "packages", "otlp")
+PACKAGE_TOOLCHAIN = os.path.join(PACKAGE_ROOT, "lean-toolchain")
+ROOT_TOOLCHAIN = os.path.join(ROOT, "lean-toolchain")
+EXPECTED_TOOLCHAIN = "leanprover/lean4:v4.35.0"
 
 EXPECTED_TOP_NAME = "«leanin-otel-otlp»"
 
@@ -201,6 +205,9 @@ def parse_readme_table(text):
 
 
 def check_readme(manifest_by_name):
+    if not os.path.exists(README):
+        fail("packages/otlp/README.md missing")
+        return
     with open(README, "r", encoding="utf-8") as handle:
         text = handle.read()
 
@@ -253,22 +260,76 @@ def check_readme(manifest_by_name):
                 )
 
 
+def sanitize(message):
+    return str(message).replace(ROOT, "<repo>")
+
+
+def is_grpc_config_path(rel_path):
+    normalized = rel_path.replace(os.sep, "/")
+    return normalized.endswith("Otel/Grpc/Config.lean")
+
+
+def check_absence():
+    grpc_dir = os.path.join(ROOT, "packages", "grpc")
+    if os.path.exists(grpc_dir):
+        fail("packages/grpc is still present")
+    if not os.path.exists(os.path.join(PACKAGE_ROOT, "lakefile.lean")):
+        fail("path detector control failed: packages/otlp/lakefile.lean is missing")
+    client_path = os.path.join(PACKAGE_ROOT, "Otel", "Grpc", "Client.lean")
+    if not os.path.exists(client_path):
+        fail("path detector control failed: packages/otlp/Otel/Grpc/Client.lean is missing")
+    sentinel = os.path.join(ROOT, "packages", "__pins_absence_sentinel__")
+    if os.path.exists(sentinel):
+        fail("path detector negative control failed: synthetic sentinel exists")
+    if not is_grpc_config_path("packages/grpc/Otel/Grpc/Config.lean"):
+        fail("path detector affirmative control failed to match Otel/Grpc/Config.lean")
+    if is_grpc_config_path("packages/otlp/Otel/Grpc/Client.lean"):
+        fail("path detector negative control matched Otel/Grpc/Client.lean")
+    hits = []
+    for current, dirnames, filenames in os.walk(ROOT):
+        dirnames[:] = sorted(d for d in dirnames if d not in (".lake", ".git"))
+        for filename in sorted(filenames):
+            full = os.path.join(current, filename)
+            rel = os.path.relpath(full, ROOT)
+            if is_grpc_config_path(rel):
+                hits.append(rel.replace(os.sep, "/"))
+    if hits:
+        fail("duplicate Otel/Grpc/Config.lean present: %s" % ", ".join(hits))
+
+
+def check_toolchain():
+    try:
+        with open(PACKAGE_TOOLCHAIN, "r", encoding="utf-8") as handle:
+            package_toolchain = handle.read().strip()
+        with open(ROOT_TOOLCHAIN, "r", encoding="utf-8") as handle:
+            root_toolchain = handle.read().strip()
+    except OSError as error:
+        fail("toolchain files are readable: %s" % sanitize(error))
+        return
+    if package_toolchain != EXPECTED_TOOLCHAIN:
+        fail(
+            "packages/otlp/lean-toolchain: expected %r, got %r"
+            % (EXPECTED_TOOLCHAIN, package_toolchain)
+        )
+    if root_toolchain != EXPECTED_TOOLCHAIN:
+        fail(
+            "root lean-toolchain: expected %r, got %r"
+            % (EXPECTED_TOOLCHAIN, root_toolchain)
+        )
+
+
 def main():
     try:
         manifest_by_name = check_manifest()
-        if os.path.exists(README):
-            check_readme(manifest_by_name)
-        else:
-            print(
-                "NOTE PINS1: packages/otlp/README.md not present; "
-                "README pin table check deferred"
-            )
+        check_readme(manifest_by_name)
+        check_absence()
+        check_toolchain()
     except (OSError, ValueError) as error:
-        print("FAIL PINS1: %s" % error)
+        print("FAIL PINS1: %s" % sanitize(error))
         return 1
     if failures:
         for message in failures:
-            print("FAIL PINS1: %s" % message)
+            print("FAIL PINS1: %s" % sanitize(message))
         return 1
     print("PASS PINS1")
     return 0
