@@ -1,5 +1,6 @@
 import OtelTest.Foundation
 import Otel
+import Otel.Config
 import Otel.Export
 import Otel.Export.Flat
 import Otel.Export.File

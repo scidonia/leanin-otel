@@ -1,11 +1,11 @@
 module
 
+public import Otel.Tracer
 public import Otel.Span
 public import Otel.Config
 public import Otel.TraceContext
 public import Otel.Data
 public import Otel.Clock
-public import Otel.Export
 
 /-!
 Tracer providers and deterministic span start with explicit parent resolution.
@@ -35,14 +35,6 @@ structure TracerProvider where
 /-- A provider whose spans are inert no-op handles. -/
 def TracerProvider.inert : TracerProvider :=
   { isInert := true }
-
-/-- A tracer bound to one provider. -/
-structure Tracer where
-  provider : TracerProvider
-
-/-- Bind a tracer to a provider without copying or I/O. -/
-def TracerProvider.tracer (p : TracerProvider) : Tracer :=
-  { provider := p }
 
 /-! Compare `traceId.lo / 2^64 < ratio` exactly by decoding the IEEE-754 bits of the finite
 positive ratio, so trace ids close to a ratio boundary are not rounded. -/
@@ -75,23 +67,27 @@ private def sampledBy (sampler : Sampler) (traceId : TraceId) : Bool :=
   | .alwaysOff => false
   | .traceIdRatio ratio => traceIdRatioSampled ratio traceId
 
-/-- Start a span under an explicit parent context. -/
-def Tracer.startSpan (t : Tracer) (name : String)
-    (parent : Option SpanContext := none)
-    (kind : SpanKind := .internal)
-    (attributes : Attributes := [])
-    (links : List Link := []) : IO Span := do
-  let p := t.provider
-  if p.isInert then
-    pure Span.inert
-  else
-    let (ctx, parentSpanId, sampled) ←
-      match parent with
-      | some c =>
-          if c.isValid then
-            let spanId ← p.newSpanId
-            pure ({ c with spanId := spanId }, some c.spanId, c.isSampled)
-          else
+/-- Bind a tracer to a provider without copying or I/O. -/
+def TracerProvider.tracer (p : TracerProvider) : Tracer :=
+  { isInert := p.isInert
+    startSpanImpl := fun name parent kind attributes links => do
+      let (ctx, parentSpanId, sampled) ←
+        match parent with
+        | some c =>
+            if c.isValid then
+              let spanId ← p.newSpanId
+              pure ({ c with spanId := spanId }, some c.spanId, c.isSampled)
+            else
+              let traceId ← p.newTraceId
+              let spanId ← p.newSpanId
+              let sampled := sampledBy p.sampler traceId
+              let ctx : SpanContext :=
+                { traceId := traceId
+                  spanId := spanId
+                  flags := if sampled then 1 else 0
+                  traceState := "" }
+              pure (ctx, none, sampled)
+        | none =>
             let traceId ← p.newTraceId
             let spanId ← p.newSpanId
             let sampled := sampledBy p.sampler traceId
@@ -101,29 +97,19 @@ def Tracer.startSpan (t : Tracer) (name : String)
                 flags := if sampled then 1 else 0
                 traceState := "" }
             pure (ctx, none, sampled)
-      | none =>
-          let traceId ← p.newTraceId
-          let spanId ← p.newSpanId
-          let sampled := sampledBy p.sampler traceId
-          let ctx : SpanContext :=
-            { traceId := traceId
-              spanId := spanId
-              flags := if sampled then 1 else 0
-              traceState := "" }
-          pure (ctx, none, sampled)
-    let startUnixNano ← p.clock.nowUnixNanos
-    Span.start
-      { context := ctx
-        name := name
-        startUnixNano := startUnixNano
-        parentSpanId := parentSpanId
-        kind := kind
-        attributes := attributes
-        links := links
-        recording := sampled
-        resource := p.resource
-        scope := p.scope
-        clock := p.clock
-        exportQueue := p.exportQueue }
+      let startUnixNano ← p.clock.nowUnixNanos
+      Span.start
+        { context := ctx
+          name := name
+          startUnixNano := startUnixNano
+          parentSpanId := parentSpanId
+          kind := kind
+          attributes := attributes
+          links := links
+          recording := sampled
+          resource := p.resource
+          scope := p.scope
+          clock := p.clock
+          exportQueue := p.exportQueue } }
 
 end Otel

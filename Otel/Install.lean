@@ -7,9 +7,9 @@ public import Otel.Export.Transport
 public import Otel.Export.OtlpHttp
 public import Otel.Export.Console
 public import Otel.Export.File
-public import Otel.Tracer
-public import Otel.Log
-public import Otel.Metrics
+public import Otel.Tracer.Provider
+public import Otel.Log.Provider
+public import Otel.Metrics.Provider
 
 /-!
 Installation of a telemetry bundle from resolved configuration and a resource.

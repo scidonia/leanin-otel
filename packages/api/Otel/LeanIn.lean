@@ -17,7 +17,7 @@ public import Otel.LeanIn.Pinned
 public import Otel.LeanIn.Service
 
 /-!
-`Otel.LeanIn` — LeanIn ambient-context integration for the OpenTelemetry SDK.
+`Otel.LeanIn` — LeanIn ambient-context integration for OpenTelemetry.
 
 The public surface lives in `Otel.LeanIn` and covers:
 - conversion and legacy `trace` precedence (`toTraceContext`, `ofTraceContext`,
@@ -29,5 +29,5 @@ The public surface lives in `Otel.LeanIn` and covers:
 - pinned combinators (`withSpanPinned`, `inSpanPinned`);
 - the service handler wrapper (`handlerWithSpan`).
 
-Every combinator has a safe inert path when the provider is `TracerProvider.inert`.
+Every combinator has a safe inert path when the tracer is `Tracer.inert`.
 -/

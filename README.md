@@ -1,36 +1,52 @@
 # leanin-otel
 
-`leanin-otel` is a Lean 4 package that provides OpenTelemetry traces, logs and metrics for
-LeanIn programs. It includes:
+This repository contains two Lean 4 Lake packages that provide OpenTelemetry traces, logs and
+metrics for LeanIn programs:
 
-- an immutable telemetry model (`Otel.Value`, `Otel.Attributes`, `Otel.TraceContext`,
-  `Otel.Data`, `Otel.Conventions`);
-- OTLP/JSON encoders (`Otel.Otlp`, `Otel.Json`) and OTLP/JSON-over-HTTP, console, flat-JSON
-  and rotating JSONL file exporters;
-- a bounded, background export queue with explicit `flush` and `shutdown`;
-- environment configuration and resource detection (`Otel.Config`, `Otel.Resource`);
-- tracer, logger and metrics SDKs (`Otel.Tracer`, `Otel.Span`, `Otel.Log`, `Otel.Metrics`);
-- a single installation entry point (`Otel`/`Otel.Install`) that turns configuration and a
-  resource into a `Telemetry` bundle;
-- LeanIn ambient-context integration (`Otel.LeanIn`): span combinators, W3C header
-  propagation helpers, pinned combinators and a service handler wrapper.
+- `leanin-otel-api` under `packages/api` provides the dependency-light emission API:
+  - an immutable telemetry model (`Otel.Value`, `Otel.Attributes`, `Otel.TraceContext`,
+    `Otel.Data`, `Otel.Conventions`);
+  - span, tracer, logger and metric handles with inert defaults (`Otel.Span`, `Otel.Tracer`,
+    `Otel.Log`, `Otel.Metrics`), plus the bounded queue handle shape and statistics
+    (`Otel.Queue`);
+  - LeanIn ambient-context integration (`Otel.LeanIn`): span combinators, W3C header
+    propagation helpers, pinned combinators and a service handler wrapper.
+- the root `leanin-otel` package provides the SDK and depends on `leanin-otel-api`:
+  - OTLP/JSON encoders (`Otel.Otlp`, `Otel.Json`) and OTLP/JSON-over-HTTP, console, flat-JSON
+    and rotating JSONL file exporters;
+  - the bounded, background export queue implementation with explicit `flush` and `shutdown`
+    (`Otel.Export`, including `ExportQueue.create`);
+  - environment configuration and resource detection (`Otel.Config`, `Otel.Resource`);
+  - SDK providers (`Otel.Tracer.Provider`, `Otel.Log.Provider`, `Otel.Metrics.Provider`);
+  - an installation entry point (`Otel.Install`) that turns configuration and a resource into
+    a `Telemetry` bundle;
+  - test helpers (`Otel.Testing`).
 
-The root module `Otel` publicly re-exports the full public API, including `Otel.Install` and
-`Otel.LeanIn`, so a consumer can `import Otel`.
+The API package's root module `Otel` publicly imports only API modules (`Otel.Value`,
+`Otel.TraceContext`, `Otel.Clock`, `Otel.Data`, `Otel.Conventions`, `Otel.Span`, `Otel.Tracer`,
+`Otel.Log`, `Otel.Metrics` and `Otel.LeanIn`); it does not import `Otel.Install`,
+`Otel.Config`, `Otel.Resource`, `Otel.Json`, `Otel.Otlp`, `Otel.Export`, `Otel.Testing` or
+exporter modules. The root package does not declare a module `Otel`; SDK consumers import the
+root modules they use explicitly. The API package's manifest contains only pinned LeanIn and
+its inherited `leanin-core` path package, with no exporter, installation, `sc-http-lean` or
+`leanin-grpc` dependency.
 
 ## Requirements and build
 
-- Lean 4.35.0, pinned in `lean-toolchain`.
+- Lean 4.35.0, pinned in the `lean-toolchain` files.
 - The Nix dev shell in `flake.nix` supplies Lean 4.35.0 (for `x86_64-linux` and
   `aarch64-linux`) together with `lake`, `git`, `coreutils`, `zstd` and `libuv`. Use the dev
   shell rather than a host `lean`/`lake` installation.
 - The LeanIn dependency is pinned from Git at revision
-  `919801f4aae2acb81992d727fce05d5dc84fe33e` (LeanIn v0.35.0) in `lakefile.lean` and
-  `test/lakefile.toml`. `lake-manifest.json`, `test/lake-manifest.json` and `flake.lock` are
-  tracked.
-- The root library `Otel` is built with `warningAsError` enabled.
+  `919801f4aae2acb81992d727fce05d5dc84fe33e` (LeanIn v0.35.0) in `lakefile.lean`,
+  `packages/api/lakefile.lean` and `test/lakefile.toml`; the API-only consumer fixture
+  requires only `leanin-otel-api` and inherits the pinned LeanIn package in its manifest.
+  `lake-manifest.json`, `test/lake-manifest.json`, `packages/api/lake-manifest.json`,
+  `test/api-consumer/lake-manifest.json` and `flake.lock` are tracked.
+- Both package libraries (`Otel.LeanIn` in `packages/api` and `Otel.Install` at the root) are
+  built with `warningAsError` enabled.
 
-Build the library and run the test package from the repository root (the `nix develop`
+Build the SDK package and run the test package from the repository root (the `nix develop`
 commands bring their own toolchain environment):
 
 ```bash
@@ -39,13 +55,55 @@ nix develop -c lake test
 ```
 
 `lake test` forwards to the separate Lake package in `test/` through the root package's
-`test_driver`; see [Tests](#tests).
+`test_driver`; see [Tests](#tests). The API package and the API-only consumer fixture also
+build standalone; run these from the repository root:
+
+```bash
+cd packages/api && nix develop ../.. -c lake build
+```
+
+```bash
+cd test/api-consumer && nix develop ../.. -c lake build
+```
 
 ## Installation and consumer wiring
 
-There is no published remote package assumed here; consume this checkout as a Lake path
-dependency. The test package uses the following `lakefile.toml` requirement entries (adjust
-the `leanin-otel` path to point at this checkout):
+There is no published remote package assumed here; consume this checkout as Lake path
+dependencies. Choose the dependency that matches the modules you import.
+
+### API-only consumers
+
+A consumer that emits telemetry without installing exporters depends on `leanin-otel-api`
+alone (adjust the path to point at this checkout's `packages/api`):
+
+```toml
+[[require]]
+name = "leanin-otel-api"
+path = "packages/api"
+```
+
+In Lean source, import the API root module:
+
+```lean
+import Otel
+```
+
+The API package declares the pinned LeanIn requirement itself, and its manifest contains only
+`leanin` and the inherited `leanin-core` path package. The tracked fixture under
+`test/api-consumer/` is an example of this wiring: its sole requirement is `leanin-otel-api`
+at `../../packages/api`, its `lakefile.toml` sets `precompileImports = true` and points
+`packagesDir` at `../../packages/api/.lake/packages` to reuse the API package's dependency
+checkout, and its `Consumer.lean` imports only `Otel` and uses API types, W3C helpers, inert
+handles and `Otel.LeanIn`. This route does not provide `Otel.Install`, `Otel.Config`,
+`Otel.Resource`, `Otel.Otlp`, `Otel.Json`, `Otel.Export`, exporter implementations or
+`Otel.Testing`.
+
+### Full SDK consumers
+
+A consumer that installs telemetry, configures exporters or uses the test helpers depends on
+the root package, which declares the path dependency on the API package. The test package
+uses the following `lakefile.toml` requirement entries (adjust the `leanin-otel` path to point
+at this checkout):
 
 ```toml
 [[require]]
@@ -58,12 +116,19 @@ git = "https://github.com/scidonia/leanin"
 rev = "919801f4aae2acb81992d727fce05d5dc84fe33e"
 ```
 
-Because `Otel` re-exports `Otel.LeanIn`, which imports LeanIn modules, consumers need the
-LeanIn requirement above alongside `leanin-otel`. In Lean source, import the root module:
+The root package requires pinned LeanIn itself; `test/` also declares the direct `leanin`
+requirement because its sources import `LeanIn.*` modules directly. In Lean source, import
+`Otel` for the API declarations plus the root modules you use explicitly:
 
 ```lean
 import Otel
+import Otel.Install
 ```
+
+`Otel.Install` publicly imports `Otel.Config`, `Otel.Resource`, `Otel.Export`, `Otel.Export.*`
+and the provider modules (`Otel.Tracer.Provider`, `Otel.Log.Provider`,
+`Otel.Metrics.Provider`). Import `Otel.Testing` separately when using `InMemoryExporter` or
+`ManualClock`.
 
 ## Installing telemetry
 
@@ -141,6 +206,7 @@ no `noExporter` warning is added.
 
 ```lean
 import Otel
+import Otel.Install
 
 open Otel
 
@@ -177,6 +243,7 @@ For LeanIn programs, `Otel.LeanIn` provides ambient `Task.Local` span combinator
 
 ```lean
 import Otel
+import Otel.Install
 import LeanIn.Task.Basic
 
 open Otel
@@ -351,10 +418,10 @@ exporter does not prevent later exporters from receiving the batch.
 ### Inert handles and warnings
 
 With `OTEL_SDK_DISABLED=true`, or when every signal has no usable exporter, the bundle has
-inert handles: `tracer.provider.isInert = true`, `tracer.startSpan` returns a non-recording
-`Span.inert`, the logger has no queue (`Logger.noop`), and the meter is an inert no-op
-provider. Recording calls are no-ops, `flush`/`shutdown` perform no requests, and the bundle
-reports `sdkDisabled` or the single grouped `noExporter` warning as described above.
+inert handles: `tracer.isInert = true`, `tracer.startSpan` returns a non-recording
+`Span.inert`, the logger has no queue (`Logger.noop`), and the meter is an inert no-op meter
+(`Meter.inert`). Recording calls are no-ops, `flush`/`shutdown` perform no requests, and the
+bundle reports `sdkDisabled` or the single grouped `noExporter` warning as described above.
 
 ## Explicit context versus ambient LeanIn context
 
@@ -444,11 +511,12 @@ Service handler wrapper:
   contexts with the server span context. It ends the span on completion and records error
   status and an exception event on failure.
 
-Inert provider path: all combinators check `tracer.provider.isInert`. With
-`TracerProvider.inert`, `withSpan`/`withSpanE`/`withSpanPinned` run the body unchanged (no span
-or provider work, `Pinned.awaitTask` for the pinned form), `inSpan`/`inSpanE`/`inSpanPinned`
-pass `Span.inert`, and `handlerWithSpan` runs the body with the entry `Local` unchanged. The
-`activeSpanContext` helper still reads the ambient local; no provider service is touched.
+Inert path: all combinators check `tracer.isInert`. With an inert tracer (`Tracer.inert` or
+`TracerProvider.inert.tracer`), `withSpan`/`withSpanE`/`withSpanPinned` run the body unchanged
+(no span or provider work, `Pinned.awaitTask` for the pinned form), `inSpan`/`inSpanE`/
+`inSpanPinned` pass `Span.inert`, and `handlerWithSpan` runs the body with the entry `Local`
+unchanged. The `activeSpanContext` helper still reads the ambient local; no provider service
+is touched.
 
 ## Metrics, logging, resource and scope details
 
@@ -502,9 +570,10 @@ processName>`), `telemetry.sdk.name = "leanin-otel"`, `telemetry.sdk.language = 
 `telemetry.sdk.version = "0.1.0"`, followed by the user attributes from
 `OTEL_RESOURCE_ATTRIBUTES` in order, excluding the reserved keys `service.name`,
 `telemetry.sdk.name`, `telemetry.sdk.language` and `telemetry.sdk.version`. The active tracer
-provider, logger and metric provider carry the bundle resource and scope; `installWithResource`
-keeps a supplied resource verbatim. `Options.scopeName` and `Options.scopeVersion` set the
-scope (default name `"leanin-otel"`, version `"0.1.0"`, attributes `[]`).
+provider, logger handle and meter provider carry the bundle resource and scope;
+`installWithResource` keeps a supplied resource verbatim. `Options.scopeName` and
+`Options.scopeVersion` set the scope (default name `"leanin-otel"`, version `"0.1.0"`,
+attributes `[]`).
 
 ## Limits
 
@@ -542,11 +611,32 @@ scope (default name `"leanin-otel"`, version `"0.1.0"`, attributes `[]`).
 The root package has no test executable of its own: `lake test` in the repository root
 invokes the separate Lake package under `test/` (`name = "otelTest"`, `testDriver = "test"`,
 `precompileImports = true`, `warningAsError = true`), with a path dependency on the root
-package and a pinned LeanIn requirement. The test executable root is `OtelTest`, which
-registers suites in `test/OtelTest.lean`: `foundation`, `conventions`, `export`, `testing`,
-`otlp`, `config`, `resource`, `log`, `trace`, `metrics`, `otlphttp`, `console`, `file`,
-`leanin`, `install`, `collector` and `e2e`.
+package and a pinned LeanIn requirement. The test manifest also contains the inherited
+`leanin-otel-api` path package. The test executable root is `OtelTest`, which registers suites
+in `test/OtelTest.lean`: `foundation`, `conventions`, `export`, `testing`, `otlp`, `config`,
+`resource`, `log`, `trace`, `metrics`, `otlphttp`, `console`, `file`, `leanin`, `install`,
+`collector`, `e2e`, `apiPackage`, `apiSurface` and `dependency`.
 
+- `test/OtelTest/Foundation.lean` audits the root, test and API manifests (pinned LeanIn,
+  inherited `leanin-core`) and production import rules across both packages.
+- `test/OtelTest/ApiPackage.lean` checks the API package manifest has exactly pinned LeanIn
+  and inherited `leanin-core`, API modules live under `packages/api/Otel/` with no duplicate
+  root copies, API source imports avoid SDK/exporter/configuration/resource/JSON/OTLP/testing
+  and compiler modules (allowing LeanIn imports only in `Otel.LeanIn*`), and the root manifest
+  has a non-inherited path edge to `packages/api`.
+- `test/OtelTest/ApiSurface.lean` imports API `Otel` and the root provider modules to check
+  W3C `SpanContext` formatting, parsing and round-trips, inert `Span`/`Tracer`/`Logger`/`Meter`
+  handles, `Otel.LeanIn` context conversion and header round-trips, root SDK module presence,
+  root provider inert behavior, `ExportQueue.create` and `Otel.Install` behavior.
+- `test/OtelTest/Dependency.lean` checks the API-only consumer fixture under
+  `test/api-consumer/`: its `lakefile.toml` declares one `leanin-otel-api` path requirement
+  (`../../packages/api`), `warningAsError`, `precompileImports` and `packagesDir`;
+  `Consumer.lean` imports only `Otel` and exercises API types, W3C helpers, inert handles and
+  `Otel.LeanIn`; its manifest contains exactly `leanin-otel-api`, inherited `leanin` and
+  inherited `leanin-core`; and the root and test manifests carry the API path edge. The
+  fixture is a separate Lake package, built with
+  `cd test/api-consumer && nix develop ../.. -c lake build`, and is not part of the `test/`
+  executable.
 - `test/OtelTest/Install.lean` drives `Otel.Install` deterministically with parsed environment
   lists, a recording `Transport` fake, a `consoleWrite` sink, a `ManualClock`, fixed
   trace/span id draws and captured warnings/failures. It covers bundle composition, disabled
@@ -564,7 +654,7 @@ registers suites in `test/OtelTest.lean`: `foundation`, `conventions`, `export`,
   value.
 - The LeanIn suites under `test/OtelTest/LeanIn.lean` and `test/OtelTest/LeanIn/` exercise
   context conversion, active-local precedence, propagation, async/easync/pinned combinators,
-  inert-provider behavior and service handler seeding.
+  inert tracer/provider behavior and service handler seeding.
 
 Run the gate from the repository root:
 

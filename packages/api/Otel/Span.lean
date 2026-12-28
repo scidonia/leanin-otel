@@ -5,7 +5,7 @@ public import Otel.TraceContext
 public import Otel.Clock
 public import Otel.Data
 public import Otel.Conventions
-public import Otel.Export
+public import Otel.Queue
 import Std.Sync
 
 /-!

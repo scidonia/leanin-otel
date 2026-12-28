@@ -84,7 +84,7 @@ private def readIfPresent? (p : System.FilePath) : IO (Option String) := do
 
 private def repoRoot : IO System.FilePath := do
   let parent := System.FilePath.mk ".."
-  if ← System.FilePath.pathExists (parent / "Otel.lean") then
+  if ← System.FilePath.pathExists (parent / "lakefile.lean") then
     pure parent
   else
     pure (System.FilePath.mk ".")
@@ -176,7 +176,8 @@ private def isLeanInImport (m : String) : Bool :=
   m == "LeanIn" || m.startsWith "LeanIn."
 
 private def allowsLeanInImport (rel : String) : Bool :=
-  rel == "Otel/LeanIn.lean" || rel.startsWith "Otel/LeanIn/"
+  rel == "packages/api/Otel/LeanIn.lean" ||
+    rel.startsWith "packages/api/Otel/LeanIn/"
 
 private def isForbiddenImport (rel m : String) : Bool :=
   isCompilerImport m || (isLeanInImport m && !allowsLeanInImport rel)
@@ -538,6 +539,7 @@ private def checkF9 (h : Harness) : IO Unit := do
   let root ← repoRoot
   checkManifest h "root" (root / "lake-manifest.json")
   checkManifest h "test" (root / "test" / "lake-manifest.json")
+  checkManifest h "api" (root / "packages" / "api" / "lake-manifest.json")
 
 private def checkF10 (h : Harness) : IO Unit := do
   let tree := System.FilePath.mk ".lake" / "packages" / "leanin"
@@ -566,12 +568,12 @@ private def checkF10 (h : Harness) : IO Unit := do
 private def checkF11 (h : Harness) : IO Unit := do
   let root ← repoRoot
   let mut scanned : List (String × String) := []
-  match ← readIfPresent? (root / "Otel.lean") with
+  match ← readIfPresent? (root / "packages" / "api" / "Otel.lean") with
   | none =>
-      check h "F11 production audit reads Otel.lean" false "missing file"
+      check h "F11 production audit reads packages/api/Otel.lean" false "missing file"
   | some c =>
-      check h "F11 production audit reads Otel.lean nonempty" (c.length > 0)
-      scanned := scanned ++ [("Otel.lean", c)]
+      check h "F11 production audit reads packages/api/Otel.lean nonempty" (c.length > 0)
+      scanned := scanned ++ [("packages/api/Otel.lean", c)]
   let otelDir := root / "Otel"
   let nestedFiles ← collectLeanFiles otelDir "Otel"
   for (rel, path) in nestedFiles do
@@ -581,15 +583,37 @@ private def checkF11 (h : Harness) : IO Unit := do
     | some c =>
         check h s!"F11 production audit reads {rel} nonempty" (c.length > 0)
         scanned := scanned ++ [(rel, c)]
+  let apiOtelDir := root / "packages" / "api" / "Otel"
+  let apiFiles ← collectLeanFiles apiOtelDir "packages/api/Otel"
+  for (rel, path) in apiFiles do
+    match ← readIfPresent? path with
+    | none =>
+        check h s!"F11 production audit reads {rel} nonempty" false "missing file"
+    | some c =>
+        check h s!"F11 production audit reads {rel} nonempty" (c.length > 0)
+        scanned := scanned ++ [(rel, c)]
   let expectedFiles := [
-    "Otel.lean",
-    "Otel/Value.lean",
-    "Otel/TraceContext.lean",
-    "Otel/Clock.lean",
-    "Otel/Data.lean",
-    "Otel/Conventions.lean",
-    "Otel/LeanIn.lean",
-    "Otel/LeanIn/Context.lean"
+    "packages/api/Otel.lean",
+    "packages/api/Otel/Value.lean",
+    "packages/api/Otel/TraceContext.lean",
+    "packages/api/Otel/Clock.lean",
+    "packages/api/Otel/Data.lean",
+    "packages/api/Otel/Conventions.lean",
+    "packages/api/Otel/Queue.lean",
+    "packages/api/Otel/Span.lean",
+    "packages/api/Otel/Tracer.lean",
+    "packages/api/Otel/Log.lean",
+    "packages/api/Otel/Metrics.lean",
+    "packages/api/Otel/LeanIn.lean",
+    "packages/api/Otel/LeanIn/Context.lean",
+    "Otel/Export.lean",
+    "Otel/Config.lean",
+    "Otel/Resource.lean",
+    "Otel/Install.lean",
+    "Otel/Testing.lean",
+    "Otel/Tracer/Provider.lean",
+    "Otel/Log/Provider.lean",
+    "Otel/Metrics/Provider.lean"
   ]
   let scannedNames := scanned.map (fun p => p.1)
   let missing := expectedFiles.filter (fun n => !(scannedNames.any (fun x => x == n)))
@@ -602,16 +626,16 @@ private def checkF11 (h : Harness) : IO Unit := do
   let hasImport (rel m : String) : Bool :=
     imports.any (fun p => p.1 == rel && p.2 == m)
   check h "F11 detector control: import parser found known production imports"
-    (hasImport "Otel.lean" "Otel.Value" &&
-      hasImport "Otel.lean" "Otel.Conventions" &&
-      hasImport "Otel/Clock.lean" "Std.Time")
+    (hasImport "packages/api/Otel.lean" "Otel.Value" &&
+      hasImport "packages/api/Otel.lean" "Otel.Conventions" &&
+      hasImport "packages/api/Otel/Clock.lean" "Std.Time")
   check h "F11 detector control: LeanIn import from a non-integration module is flagged"
-    (isForbiddenImport "Otel/Tracer.lean" "LeanIn.TraceContext")
-  check h "F11 detector control: compiler import in Otel/LeanIn.lean is flagged"
-    (isForbiddenImport "Otel/LeanIn.lean" "Lean.Compiler.LCNF.Basic")
+    (isForbiddenImport "packages/api/Otel/Tracer.lean" "LeanIn.TraceContext")
+  check h "F11 detector control: compiler import in API LeanIn.lean is flagged"
+    (isForbiddenImport "packages/api/Otel/LeanIn.lean" "Lean.Compiler.LCNF.Basic")
   check h "F11 detector control: LeanIn imports are allowed in integration modules"
-    (!isForbiddenImport "Otel/LeanIn.lean" "LeanIn.TraceContext" &&
-      !isForbiddenImport "Otel/LeanIn/Context.lean" "LeanIn.Task.Basic")
+    (!isForbiddenImport "packages/api/Otel/LeanIn.lean" "LeanIn.TraceContext" &&
+      !isForbiddenImport "packages/api/Otel/LeanIn/Context.lean" "LeanIn.Task.Basic")
   let violations := imports.filter (fun p => isForbiddenImport p.1 p.2)
   let rendered := violations.map (fun p => p.1 ++ ": " ++ p.2)
   check h "F11 production modules import no Lean compiler-library or forbidden LeanIn modules"

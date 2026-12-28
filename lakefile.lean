@@ -8,11 +8,23 @@ package «leanin-otel» where
   fixedToolchain := true
   leanOptions := #[⟨`warningAsError, true⟩]
 
+require «leanin-otel-api» from "packages/api"
 require leanin from git "https://github.com/scidonia/leanin" @ "919801f4aae2acb81992d727fce05d5dc84fe33e"
 
 @[default_target]
-lean_lib Otel where
-  globs := #[.one `Otel, .submodules `Otel]
+lean_lib Otel.Install where
+  globs := #[
+    .one `Otel.Config,
+    .andSubmodules `Otel.Export,
+    .one `Otel.Install,
+    .one `Otel.Json,
+    .one `Otel.Log.Provider,
+    .one `Otel.Metrics.Provider,
+    .one `Otel.Otlp,
+    .one `Otel.Resource,
+    .one `Otel.Testing,
+    .one `Otel.Tracer.Provider
+  ]
 
 /-- The suite is a separate package so its dependencies stay out of consumers' graphs. -/
 @[test_driver]

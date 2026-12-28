@@ -1,5 +1,7 @@
 import OtelTest.Foundation
 import Otel
+import Otel.Install
+import Otel.Testing
 import Std.Async.TCP
 import Std.Net.Addr
 

@@ -1,6 +1,7 @@
 import OtelTest.Foundation
 import Otel
 import Otel.Metrics
+import Otel.Metrics.Provider
 import Otel.Testing
 import Otel.Export
 

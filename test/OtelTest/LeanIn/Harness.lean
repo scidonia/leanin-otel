@@ -2,6 +2,7 @@ import OtelTest.Foundation
 import Otel
 import Otel.LeanIn
 import Otel.Testing
+import Otel.Tracer.Provider
 import LeanIn.Task.Basic
 import LeanIn.Task.Error
 import LeanIn.Async.Service

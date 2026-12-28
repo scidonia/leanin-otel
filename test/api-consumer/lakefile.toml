@@ -1,0 +1,14 @@
+name = "otelApiConsumer"
+defaultTargets = ["Consumer"]
+packagesDir = "../../packages/api/.lake/packages"
+precompileImports = true
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "leanin-otel-api"
+path = "../../packages/api"
+
+[[lean_lib]]
+name = "Consumer"

@@ -2,6 +2,7 @@ import OtelTest.Foundation
 import Otel
 import Otel.Span
 import Otel.Tracer
+import Otel.Tracer.Provider
 import Otel.Testing
 
 namespace OtelTest
