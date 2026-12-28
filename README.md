@@ -1,7 +1,7 @@
 # leanin-otel
 
-This repository contains two Lean 4 Lake packages that provide OpenTelemetry traces, logs and
-metrics for LeanIn programs:
+This repository provides three Lean 4 Lake packages: two provide OpenTelemetry traces, logs and
+metrics for LeanIn programs, and the third is an optional gRPC client package:
 
 - `leanin-otel-api` under `packages/api` provides the dependency-light emission API:
   - an immutable telemetry model (`Otel.Value`, `Otel.Attributes`, `Otel.TraceContext`,
@@ -22,6 +22,10 @@ metrics for LeanIn programs:
   - an installation entry point (`Otel.Install`) that turns configuration and a resource into
     a `Telemetry` bundle;
   - test helpers (`Otel.Testing`).
+- `leanin-otel-grpc` under `packages/grpc` is an optional standalone Lake package for gRPC
+  clients, pinned to the published `leanin-grpc` release; see
+  [packages/grpc/README.md](packages/grpc/README.md). Neither `leanin-otel-api` nor root
+  `leanin-otel` depends on it.
 
 The API package's root module `Otel` publicly imports only API modules (`Otel.Value`,
 `Otel.TraceContext`, `Otel.Clock`, `Otel.Data`, `Otel.Conventions`, `Otel.Global`,
@@ -37,16 +41,24 @@ its inherited `leanin-core` path package, with no exporter, installation, `sc-ht
 
 - Lean 4.35.0, pinned in the `lean-toolchain` files.
 - The Nix dev shell in `flake.nix` supplies Lean 4.35.0 (for `x86_64-linux` and
-  `aarch64-linux`) together with `lake`, `git`, `coreutils`, `zstd` and `libuv`. Use the dev
-  shell rather than a host `lean`/`lake` installation.
+  `aarch64-linux`) together with `lake`, `git`, `coreutils`, `zstd`, `libuv` (with
+  `libuv.dev`), `go`, `bash`, a C compiler (`stdenv.cc`), `openssl` (with `openssl.dev`
+  headers), `pkg-config` and `python3`. Use the dev shell rather than a host `lean`/`lake`
+  installation.
 - The LeanIn dependency is pinned from Git at revision
   `919801f4aae2acb81992d727fce05d5dc84fe33e` (LeanIn v0.35.0) in `lakefile.lean`,
-  `packages/api/lakefile.lean` and `test/lakefile.toml`; the API-only consumer fixture
-  requires only `leanin-otel-api` and inherits the pinned LeanIn package in its manifest.
+  `packages/api/lakefile.lean` and `test/lakefile.toml`; `packages/grpc/lakefile.lean` pins
+  LeanIn for the optional package at tag `v0.35.0`, resolved to the same revision in its
+  manifest, and its full release pin table is recorded in
+  [packages/grpc/README.md](packages/grpc/README.md). The API-only consumer fixture requires
+  only `leanin-otel-api` and inherits the pinned LeanIn package in its manifest.
   `lake-manifest.json`, `test/lake-manifest.json`, `packages/api/lake-manifest.json`,
-  `test/api-consumer/lake-manifest.json` and `flake.lock` are tracked.
-- Both package libraries (`Otel.LeanIn` in `packages/api` and `Otel.Install` at the root) are
-  built with `warningAsError` enabled.
+  `test/api-consumer/lake-manifest.json`, `packages/grpc/lake-manifest.json` and `flake.lock`
+  are tracked; the optional package also tracks its own `lakefile.lean`,
+  `lake-manifest.json` and `lean-toolchain`.
+- The core package libraries (`Otel.LeanIn` in `packages/api` and `Otel.Install` at the root)
+  are built with `warningAsError` enabled, and `packages/grpc/lakefile.lean` sets
+  `warningAsError` for the optional package as well.
 
 Build the SDK package and run the test package from the repository root (the `nix develop`
 commands bring their own toolchain environment):
@@ -620,9 +632,9 @@ attributes `[]`).
 
 ## Limits
 
-- **Protocol:** only OTLP/JSON over HTTP (`http/json`) is implemented. `http/protobuf` and
-  gRPC are not supported; an unsupported protocol produces a warning and disables the
-  affected OTLP signal rather than approximating it.
+- **Protocol:** only OTLP/JSON over HTTP (`http/json`) is implemented by the root SDK.
+  `http/protobuf` and OTLP/gRPC are not supported; an unsupported protocol produces a warning
+  and disables the affected OTLP signal rather than approximating it.
 - **Default transport:** plain `http://` only, with host restricted to IPv4 literals or
   `localhost` (resolved to `127.0.0.1`). There is no default HTTPS, DNS hostname, IPv6 or
   userinfo support; other schemes and hosts require an injected

@@ -10,8 +10,13 @@
 - The API package `leanin-otel-api` under `packages/api` exposes the emission API (types,
   handles, W3C helpers, LeanIn integration and queue handle shape) and requires only pinned
   LeanIn; it must not depend on exporters, `Otel.Install`, `sc-http-lean` or `leanin-grpc`.
-- Both package libraries (`Otel.LeanIn` in `packages/api` and `Otel.Install` at the root) are
-  built with `warningAsError` enabled on the package.
+- The optional gRPC client package `leanin-otel-grpc` under `packages/grpc` is a standalone
+  Lake package pinned to the published `leanin-grpc` release, with its own `lakefile.lean`,
+  `lake-manifest.json` and `lean-toolchain`; no core package depends on it. See
+  `packages/grpc/README.md`.
+- The core package libraries (`Otel.LeanIn` in `packages/api` and `Otel.Install` at the root)
+  are built with `warningAsError` enabled on the package, and `packages/grpc/lakefile.lean`
+  sets `warningAsError` for the optional package.
 - The test suite is a separate Lake package in `test/` with its own manifest and toolchain
   file. The root `lake test` driver runs `lake test` in `test/`. The API-only consumer fixture
   under `test/api-consumer/` is a separate Lake package with its own manifest and toolchain
@@ -34,8 +39,11 @@
   may import API `Otel.*` modules and sibling root `Otel.*` modules. No production module
   imports the Lean compiler library, and there is no direct `leanin-core` requirement.
 - `lake-manifest.json`, `test/lake-manifest.json`, `packages/api/lake-manifest.json`,
-  `test/api-consumer/lake-manifest.json` and `flake.lock` are tracked and are regenerated only
-  when dependencies change.
+  `test/api-consumer/lake-manifest.json`, `packages/grpc/lake-manifest.json` and `flake.lock`
+  are tracked and are regenerated only when dependencies change. The optional package also
+  tracks `packages/grpc/lakefile.lean`, `packages/grpc/lean-toolchain` and
+  `packages/grpc/README.md`; `packages/grpc/tests/check_pins.py` checks the README pin table
+  against `packages/grpc/lake-manifest.json`.
 
 ## Gate
 
@@ -53,4 +61,18 @@ cd packages/api && nix develop ../.. -c lake build
 
 ```bash
 cd test/api-consumer && nix develop ../.. -c lake build
+```
+
+Optional package build, smoke test and pin check:
+
+```bash
+cd packages/grpc && nix develop ../.. -c lake build
+```
+
+```bash
+cd packages/grpc && nix develop ../.. -c lake test
+```
+
+```bash
+nix develop -c python3 packages/grpc/tests/check_pins.py
 ```

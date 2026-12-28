@@ -64,6 +64,13 @@
               pkgs.zstd
               pkgs.libuv
               pkgs.libuv.dev
+              pkgs.go
+              pkgs.stdenv.cc
+              pkgs.bash
+              pkgs.openssl
+              pkgs.openssl.dev
+              pkgs.pkg-config
+              pkgs.python3
             ];
             shellHook = ''
               unset -f lake lean
