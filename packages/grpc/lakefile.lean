@@ -3,7 +3,7 @@ open Lake DSL
 
 /-!
 The optional `leanin-otel-grpc` package: OTLP/gRPC exporters for traces, logs and metrics for
-LeanIn pinned to the published `leanin-grpc` `v0.2.0` release and its released dependency tags.
+LeanIn pinned to the published `leanin-grpc` `v0.2.1` release and its released dependency tags.
 It requires the root `leanin-otel` package by path for `Otel.Otlp.Protobuf` and `Otel.Export`,
 and is not required by the root `leanin-otel` package or `packages/api`.
 -/
@@ -17,17 +17,17 @@ package «leanin-otel-grpc» where
 /-- The root SDK package, supplying the OTLP protobuf encoders and export interfaces. -/
 require «leanin-otel» from "../.."
 
-/-- The gRPC client package, pinned to the published `v0.2.0` release tag. -/
-require «leanin-grpc» from git "https://github.com/scidonia/leanin-grpc" @ "v0.2.0"
+/-- The gRPC client package, pinned to the published `v0.2.1` release tag. -/
+require «leanin-grpc» from git "https://github.com/scidonia/leanin-grpc" @ "v0.2.1"
 
-/-- The shared HTTP package, pinned to the `v0.34.2` release tag. -/
-require http from git "https://github.com/scidonia/sc-http-lean.git" @ "v0.34.2"
+/-- The shared HTTP package, pinned to the `v0.34.3` release tag. -/
+require http from git "https://github.com/scidonia/sc-http-lean.git" @ "v0.34.3"
 
 /-- The LeanIn HTTP/2 and TLS client adapter, a subpackage of `sc-http-lean`. -/
-require «transport-leanin» from git "https://github.com/scidonia/sc-http-lean.git" @ "v0.34.2" / "packages/transport-leanin"
+require «transport-leanin» from git "https://github.com/scidonia/sc-http-lean.git" @ "v0.34.3" / "packages/transport-leanin"
 
-/-- LeanIn, pinned to the `v0.35.0` release tag. -/
-require leanin from git "https://github.com/scidonia/leanin" @ "v0.35.0"
+/-- LeanIn, pinned to the `v0.36.0` release tag. -/
+require leanin from git "https://github.com/scidonia/leanin" @ "v0.36.0"
 
 /-- The shared TLS session package, pinned to the `v0.9.0` release tag. -/
 require sc_tls from git "https://github.com/scidonia/sc-tls-lean.git" @ "v0.9.0"
