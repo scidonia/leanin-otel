@@ -16,9 +16,10 @@ protocol-adapter telemetry contract. The 0.1 delivery remains in git history.
   `Otel.Global` and `Otel.Telemetry` (amendment revision 2), and later API-module items record
   the same shared-surface amendment when they land. The root lakefile's explicit module globs
   are likewise shared for new SDK modules: P1 shares `lakefile.lean` to register
-  `Otel.Otlp.Protobuf` (amendment revision 3). A2 shares `test/OtelTest/Collector.lean` with
-  its existing `test/OtelTest/Install.lean` ownership to qualify the caller references made
-  ambiguous by the new API `Otel.Telemetry` export (amendment revision 4).
+  `Otel.Otlp.Protobuf` (amendment revision 3). A2 shares `test/OtelTest/Collector.lean` and
+  `test/OtelTest/E2E.lean` with its existing `test/OtelTest/Install.lean` ownership to qualify
+  the caller references made ambiguous by the new API `Otel.Telemetry` export (amendments
+  revisions 4 and 5).
 - **Late binding without abandoning explicit handles.** The API package provides inert defaults
   and an explicit optional global/current telemetry slot that `Otel.Install` can populate at
   startup. Explicit handles remain the deterministic path for tests and embedding and override
@@ -181,6 +182,50 @@ gate `nix develop -c lake build && nix develop -c lake test`.
           "basis": "shared-surface"
         }
       ]
+    },
+    {
+      "revision": 5,
+      "source": "#proposal",
+      "reason": "A2's Otel.Telemetry API export makes unqualified Telemetry ambiguous in test/OtelTest/E2E.lean; A2 must qualify its references",
+      "changes": [
+        {
+          "item": "A2",
+          "field": "ownedPaths",
+          "kind": "ownership",
+          "from": [
+            "packages/api/Otel/Global.lean",
+            "packages/api/Otel/Telemetry.lean",
+            "packages/api/Otel/Tracer.lean",
+            "packages/api/Otel/Log.lean",
+            "packages/api/Otel/Metrics.lean",
+            "packages/api/Otel.lean",
+            "packages/api/lakefile.lean",
+            "Otel/Install.lean",
+            "test/OtelTest/Global.lean",
+            "test/OtelTest/Install.lean",
+            "test/OtelTest/Collector.lean",
+            "test/OtelTest.lean",
+            "README.md"
+          ],
+          "to": [
+            "packages/api/Otel/Global.lean",
+            "packages/api/Otel/Telemetry.lean",
+            "packages/api/Otel/Tracer.lean",
+            "packages/api/Otel/Log.lean",
+            "packages/api/Otel/Metrics.lean",
+            "packages/api/Otel.lean",
+            "packages/api/lakefile.lean",
+            "Otel/Install.lean",
+            "test/OtelTest/Global.lean",
+            "test/OtelTest/Install.lean",
+            "test/OtelTest/Collector.lean",
+            "test/OtelTest/E2E.lean",
+            "test/OtelTest.lean",
+            "README.md"
+          ],
+          "basis": "shared-surface"
+        }
+      ]
     }
   ],
   "collector": "dag/otel-0.2",
@@ -297,6 +342,7 @@ gate `nix develop -c lake build && nix develop -c lake test`.
         "test/OtelTest/Global.lean",
         "test/OtelTest/Install.lean",
         "test/OtelTest/Collector.lean",
+        "test/OtelTest/E2E.lean",
         "test/OtelTest.lean",
         "README.md"
       ],
