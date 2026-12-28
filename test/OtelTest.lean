@@ -11,6 +11,7 @@ import OtelTest.Metrics
 import OtelTest.OtlpHttp
 import OtelTest.Console
 import OtelTest.File
+import OtelTest.LeanIn
 
 open OtelTest
 
@@ -28,5 +29,6 @@ def main : IO UInt32 :=
     ("metrics", checkMetrics),
     ("otlphttp", checkOtlpHttp),
     ("console", checkConsole),
-    ("file", checkFile)
+    ("file", checkFile),
+    ("leanin", checkLeanIn)
   ]

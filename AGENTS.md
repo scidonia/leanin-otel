@@ -10,13 +10,14 @@
 
 ## Tests
 
-- Contract suites live in `test/OtelTest/*.lean` and are registered in `test/OtelTest.lean`.
+- Contract suites live under `test/OtelTest/`, including subdirectories, and are registered
+  via `test/OtelTest.lean` and subdirectory aggregators such as `test/OtelTest/LeanIn.lean`.
 - Tests are deterministic: use injected clocks and random-draw sources, and never reach the
   network or external filesystem state.
 - Production modules (`Otel.lean` and `Otel/*.lean`) import Lean core/Std modules and sibling
-  `Otel.*` modules only. LeanIn is reserved for the future `Otel/LeanIn.lean`; production
-  modules do not import `LeanIn.*` or the Lean compiler library, and there is no direct
-  `leanin-core` requirement.
+  `Otel.*` modules only, except the LeanIn integration in `Otel/LeanIn.lean` and
+  `Otel/LeanIn/`, which may import `LeanIn.*`. No production module imports the Lean
+  compiler library, and there is no direct `leanin-core` requirement.
 - `lake-manifest.json`, `test/lake-manifest.json`, and `flake.lock` are tracked and are
   regenerated only when dependencies change.
 
