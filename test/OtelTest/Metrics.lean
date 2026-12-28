@@ -547,6 +547,407 @@ private def checkM4 (h : Harness) : IO Unit := do
     shutdownProviderBounded provider
     shutdownQueueBounded queue
 
+private def checkM6 (h : Harness) : IO Unit := do
+  let clock ← Otel.Testing.ManualClock.new 1000 0
+  let exporter ← Otel.Testing.InMemoryExporter.new (α := Otel.MetricData) "metrics-m6"
+  let queue ← Otel.ExportQueue.create .metrics exporter.exporter
+    { capacity := 64, batchSize := 1, batchDelayMillis := 0 }
+  let provider ← Otel.MeterProvider.create
+    { scope := metricScope, resource := metricResource, clock := clock.clock,
+      temporality := .cumulative, exportIntervalMs := 0, queue := some queue }
+  try
+    let counter ← provider.meter.counter "cumulative_requests"
+      { description := "cumulative requests", unit := "1" }
+    let histogram ← provider.meter.histogram "cumulative_latency"
+      { description := "cumulative latency", unit := "ms", explicitBounds := [0, 5, 10] }
+    let a : Otel.Attributes := [("route", Otel.Value.string "/a")]
+    counter.addInt 3 a
+    counter.add 1.5 a
+    histogram.record 2.0 a
+    histogram.record 7.5 a
+    clock.setUnixNanos 2000
+    provider.flush
+    let records1 ← exporter.records
+    let batches1 ← exporter.batches
+    let sums1 := records1.filterMap fun m =>
+      match m with
+      | .sum d => if d.name == "cumulative_requests" then some d else none
+      | _ => none
+    let hists1 := records1.filterMap fun m =>
+      match m with
+      | .histogram d => if d.name == "cumulative_latency" then some d else none
+      | _ => none
+    let sum1Opt : Option Otel.SumData :=
+      match sums1 with
+      | [d] => some d
+      | _ => none
+    let hist1Opt : Option Otel.HistogramData :=
+      match hists1 with
+      | [d] => some d
+      | _ => none
+    check h "M6 first cumulative collection emits sum and histogram metrics"
+      (records1.length == 2 && sums1.length == 1 && hists1.length == 1 &&
+       batches1.length == 2 &&
+       batches1.all (fun batch =>
+         match batch with
+         | [m] => records1.contains m
+         | _ => false))
+    check h "M6 first cumulative sum metadata and value are exact"
+      (match sum1Opt with
+       | some d =>
+           d.name == "cumulative_requests" &&
+           d.description == "cumulative requests" && d.unit == "1" &&
+           d.monotonic == true && d.temporality == .cumulative &&
+           d.resource == metricResource && d.scope == metricScope &&
+           (match d.points with
+            | [p] => p.attributes == a && p.value == Otel.MetricNumber.double 4.5
+            | _ => false)
+       | none => false)
+    check h "M6 first cumulative histogram statistics and buckets are exact"
+      (match hist1Opt with
+       | some d =>
+           d.name == "cumulative_latency" &&
+           d.description == "cumulative latency" && d.unit == "ms" &&
+           d.temporality == .cumulative &&
+           d.resource == metricResource && d.scope == metricScope &&
+           (match d.points with
+            | [p] =>
+                p.attributes == a &&
+                p.explicitBounds == ([0, 5, 10] : List Float) &&
+                p.bucketCounts == [0, 1, 1, 0] && p.count == 2 &&
+                p.sum == some 9.5 && p.min == some 2.0 && p.max == some 7.5
+            | _ => false)
+       | none => false)
+    check h "M6 first collection points start at provider creation and time at collection"
+      (match sum1Opt, hist1Opt with
+       | some s, some d =>
+           s.points.length == 1 && d.points.length == 1 &&
+           s.points.all (fun p => p.startUnixNano == 1000 && p.timeUnixNano == 2000) &&
+           d.points.all (fun p => p.startUnixNano == 1000 && p.timeUnixNano == 2000)
+       | _, _ => false)
+    counter.addInt 2 a
+    histogram.record 1.0 a
+    clock.setUnixNanos 3500
+    provider.flush
+    let records2 ← exporter.records
+    let batches2 ← exporter.batches
+    let sums2 := records2.filterMap fun m =>
+      match m with
+      | .sum d =>
+          if d.name == "cumulative_requests" &&
+             d.points.any (fun p => p.timeUnixNano == 3500) then some d else none
+      | _ => none
+    let hists2 := records2.filterMap fun m =>
+      match m with
+      | .histogram d =>
+          if d.name == "cumulative_latency" &&
+             d.points.any (fun p => p.timeUnixNano == 3500) then some d else none
+      | _ => none
+    let sum2Opt : Option Otel.SumData :=
+      match sums2 with
+      | [d] => some d
+      | _ => none
+    let hist2Opt : Option Otel.HistogramData :=
+      match hists2 with
+      | [d] => some d
+      | _ => none
+    check h "M6 second cumulative collection emits metrics for both instruments"
+      (records2.length == 4 && batches2.length == 4 &&
+       sums2.length == 1 && hists2.length == 1 &&
+       batches2 == records2.map (fun m => [m]))
+    check h "M6 second cumulative sum values include all measurements since provider creation"
+      (match sum2Opt with
+       | some d =>
+           d.name == "cumulative_requests" &&
+           d.description == "cumulative requests" && d.unit == "1" &&
+           d.monotonic == true && d.temporality == .cumulative &&
+           d.resource == metricResource && d.scope == metricScope &&
+           (match d.points with
+            | [p] =>
+                p.attributes == a && p.value == Otel.MetricNumber.double 6.5
+            | _ => false)
+       | none => false)
+    check h "M6 second cumulative histogram values include all measurements since provider creation"
+      (match hist2Opt with
+       | some d =>
+           d.name == "cumulative_latency" &&
+           d.description == "cumulative latency" && d.unit == "ms" &&
+           d.temporality == .cumulative &&
+           d.resource == metricResource && d.scope == metricScope &&
+           (match d.points with
+            | [p] =>
+                p.attributes == a &&
+                p.explicitBounds == ([0, 5, 10] : List Float) &&
+                p.bucketCounts == [0, 2, 1, 0] && p.count == 3 &&
+                p.sum == some 10.5 && p.min == some 1.0 && p.max == some 7.5
+            | _ => false)
+       | none => false)
+    check h "M6 second collection points start at provider creation and time at second collection"
+      (match sum2Opt, hist2Opt with
+       | some s, some d =>
+           s.points.length == 1 && d.points.length == 1 &&
+           s.points.all (fun p => p.startUnixNano == 1000 && p.timeUnixNano == 3500) &&
+           d.points.all (fun p => p.startUnixNano == 1000 && p.timeUnixNano == 3500)
+       | _, _ => false)
+    let sumsAt2000 := records2.filterMap fun m =>
+      match m with
+      | .sum d =>
+          if d.name == "cumulative_requests" &&
+             d.points.any (fun p => p.timeUnixNano == 2000) then some d else none
+      | _ => none
+    let histsAt2000 := records2.filterMap fun m =>
+      match m with
+      | .histogram d =>
+          if d.name == "cumulative_latency" &&
+             d.points.any (fun p => p.timeUnixNano == 2000) then some d else none
+      | _ => none
+    check h "M6 earlier cumulative collection metrics remain in exporter records"
+      (records2.length == 4 && sumsAt2000.length == 1 && histsAt2000.length == 1 &&
+       (match sumsAt2000, histsAt2000 with
+        | [s], [d] =>
+            s.points.length == 1 &&
+            s.points.all (fun p =>
+              p.attributes == a && p.value == Otel.MetricNumber.double 4.5 &&
+              p.startUnixNano == 1000 && p.timeUnixNano == 2000) &&
+            d.points.length == 1 &&
+            d.points.all (fun p =>
+              p.attributes == a && p.bucketCounts == [0, 1, 1, 0] &&
+              p.count == 2 && p.sum == some 9.5 &&
+              p.min == some 2.0 && p.max == some 7.5 &&
+              p.startUnixNano == 1000 && p.timeUnixNano == 2000)
+        | _, _ => false))
+  finally
+    shutdownProviderBounded provider
+    shutdownQueueBounded queue
+
+private def checkM7 (h : Harness) : IO Unit := do
+  let clock ← Otel.Testing.ManualClock.new 1000 0
+  let exporter ← Otel.Testing.InMemoryExporter.new (α := Otel.MetricData) "metrics-m7"
+  let queue ← Otel.ExportQueue.create .metrics exporter.exporter
+    { capacity := 64, batchSize := 1, batchDelayMillis := 0 }
+  let provider ← Otel.MeterProvider.create
+    { scope := metricScope, resource := metricResource, clock := clock.clock,
+      temporality := .delta, exportIntervalMs := 0, queue := some queue }
+  try
+    let counter ← provider.meter.counter "delta_requests"
+      { description := "delta requests", unit := "1" }
+    let upDown ← provider.meter.upDownCounter "delta_active"
+      { description := "delta active", unit := "{lease}" }
+    let histogram ← provider.meter.histogram "delta_latency"
+      { description := "delta latency", unit := "ms", explicitBounds := [0, 5, 10] }
+    let a : Otel.Attributes := [("route", Otel.Value.string "/a")]
+    counter.addInt 3 a
+    counter.addInt 2 a
+    upDown.addInt 4 a
+    upDown.addInt (-1) a
+    histogram.record 2.5 a
+    histogram.record 7.5 a
+    clock.setUnixNanos 2000
+    provider.flush
+    let records1 ← exporter.records
+    let batches1 ← exporter.batches
+    let sums1 := records1.filterMap fun m =>
+      match m with
+      | .sum d => some d
+      | _ => none
+    let hists1 := records1.filterMap fun m =>
+      match m with
+      | .histogram d => some d
+      | _ => none
+    let req1 := sums1.filter (fun d => d.name == "delta_requests")
+    let up1 := sums1.filter (fun d => d.name == "delta_active")
+    let hist1 := hists1.filter (fun d => d.name == "delta_latency")
+    let req1Opt : Option Otel.SumData := match req1 with | [d] => some d | _ => none
+    let up1Opt : Option Otel.SumData := match up1 with | [d] => some d | _ => none
+    let hist1Opt : Option Otel.HistogramData := match hist1 with | [d] => some d | _ => none
+    check h "M7 first delta collection emits metrics for all recorded instruments"
+      (records1.length == 3 && req1.length == 1 && up1.length == 1 &&
+       hist1.length == 1 && batches1.length == 3 &&
+       batches1.all (fun batch =>
+         match batch with
+         | [m] => records1.contains m
+         | _ => false))
+    check h "M7 delta sum metadata marks delta temporality and monotonicity"
+      (match req1Opt, up1Opt with
+       | some r, some u =>
+           r.name == "delta_requests" && r.description == "delta requests" &&
+           r.unit == "1" && r.monotonic == true &&
+           r.temporality == .delta && r.resource == metricResource &&
+           r.scope == metricScope &&
+           u.name == "delta_active" && u.description == "delta active" &&
+           u.unit == "{lease}" && u.monotonic == false &&
+           u.temporality == .delta && u.resource == metricResource &&
+           u.scope == metricScope
+       | _, _ => false)
+    check h "M7 first delta counter value is only recorded increments"
+      (match req1Opt with
+       | some d =>
+           (match d.points with
+            | [p] => p.attributes == a && p.value == Otel.MetricNumber.int 5
+            | _ => false)
+       | none => false)
+    check h "M7 first delta updown value is only recorded signed increments"
+      (match up1Opt with
+       | some d =>
+           (match d.points with
+            | [p] => p.attributes == a && p.value == Otel.MetricNumber.int 3
+            | _ => false)
+       | none => false)
+    check h "M7 first delta histogram statistics and buckets are exact"
+      (match hist1Opt with
+       | some d =>
+           d.name == "delta_latency" && d.description == "delta latency" &&
+           d.unit == "ms" && d.temporality == .delta &&
+           d.resource == metricResource && d.scope == metricScope &&
+           (match d.points with
+            | [p] =>
+                p.attributes == a &&
+                p.explicitBounds == ([0, 5, 10] : List Float) &&
+                p.bucketCounts == [0, 1, 1, 0] && p.count == 2 &&
+                p.sum == some 10.0 && p.min == some 2.5 && p.max == some 7.5
+            | _ => false)
+       | none => false)
+    check h "M7 first delta collection points start at provider creation and time at collection"
+      (match req1Opt, up1Opt, hist1Opt with
+       | some r, some u, some d =>
+           r.points.length == 1 && u.points.length == 1 && d.points.length == 1 &&
+           r.points.all (fun p => p.startUnixNano == 1000 && p.timeUnixNano == 2000) &&
+           u.points.all (fun p => p.startUnixNano == 1000 && p.timeUnixNano == 2000) &&
+           d.points.all (fun p => p.startUnixNano == 1000 && p.timeUnixNano == 2000)
+       | _, _, _ => false)
+    clock.setUnixNanos 3000
+    provider.flush
+    let records2 ← exporter.records
+    let batches2 ← exporter.batches
+    let hasTime3000 (m : Otel.MetricData) : Bool :=
+      match m with
+      | .sum d => d.points.any (fun p => p.timeUnixNano == 3000)
+      | .gauge d => d.points.any (fun p => p.timeUnixNano == 3000)
+      | .histogram d => d.points.any (fun p => p.timeUnixNano == 3000)
+    check h "M7 empty delta interval emits no metrics and keeps exporter records unchanged"
+      (records2.length == 3 && batches2.length == 3 &&
+       records2 == records1 && batches2 == batches1 &&
+       !(records2.any hasTime3000))
+    counter.addInt 2 a
+    upDown.addInt 7 a
+    histogram.record 1.5 a
+    clock.setUnixNanos 4500
+    provider.flush
+    let records3 ← exporter.records
+    let batches3 ← exporter.batches
+    let req3 := records3.filterMap fun m =>
+      match m with
+      | .sum d =>
+          if d.name == "delta_requests" &&
+             d.points.any (fun p => p.timeUnixNano == 4500) then some d else none
+      | _ => none
+    let up3 := records3.filterMap fun m =>
+      match m with
+      | .sum d =>
+          if d.name == "delta_active" &&
+             d.points.any (fun p => p.timeUnixNano == 4500) then some d else none
+      | _ => none
+    let hist3 := records3.filterMap fun m =>
+      match m with
+      | .histogram d =>
+          if d.name == "delta_latency" &&
+             d.points.any (fun p => p.timeUnixNano == 4500) then some d else none
+      | _ => none
+    let req3Opt : Option Otel.SumData := match req3 with | [d] => some d | _ => none
+    let up3Opt : Option Otel.SumData := match up3 with | [d] => some d | _ => none
+    let hist3Opt : Option Otel.HistogramData := match hist3 with | [d] => some d | _ => none
+    let req1In3 := records3.filterMap fun m =>
+      match m with
+      | .sum d =>
+          if d.name == "delta_requests" &&
+             d.points.any (fun p => p.timeUnixNano == 2000) then some d else none
+      | _ => none
+    let up1In3 := records3.filterMap fun m =>
+      match m with
+      | .sum d =>
+          if d.name == "delta_active" &&
+             d.points.any (fun p => p.timeUnixNano == 2000) then some d else none
+      | _ => none
+    let hist1In3 := records3.filterMap fun m =>
+      match m with
+      | .histogram d =>
+          if d.name == "delta_latency" &&
+             d.points.any (fun p => p.timeUnixNano == 2000) then some d else none
+      | _ => none
+    check h "M7 third delta collection emits only instruments with new records"
+      (records3.length == 6 && batches3.length == 6 &&
+       req3.length == 1 && up3.length == 1 && hist3.length == 1 &&
+       req1In3.length == 1 && up1In3.length == 1 && hist1In3.length == 1 &&
+       batches3 == records3.map (fun m => [m]) &&
+       (match req1In3, up1In3, hist1In3 with
+        | [r], [u], [d] =>
+            (match r.points, u.points, d.points with
+             | [rp], [up], [hp] =>
+                 rp.value == Otel.MetricNumber.int 5 &&
+                 up.value == Otel.MetricNumber.int 3 &&
+                 hp.count == 2 && hp.sum == some 10.0
+             | _, _, _ => false)
+        | _, _, _ => false))
+    check h "M7 delta counter value excludes previous window values"
+      (match req3Opt with
+       | some d =>
+           d.name == "delta_requests" && d.description == "delta requests" &&
+           d.unit == "1" && d.monotonic == true &&
+           d.resource == metricResource && d.scope == metricScope &&
+           (match d.points with
+            | [p] => p.attributes == a && p.value == Otel.MetricNumber.int 2
+            | _ => false)
+       | none => false)
+    check h "M7 delta updown value excludes previous window values"
+      (match up3Opt with
+       | some d =>
+           d.name == "delta_active" && d.description == "delta active" &&
+           d.unit == "{lease}" && d.monotonic == false &&
+           d.resource == metricResource && d.scope == metricScope &&
+           (match d.points with
+            | [p] => p.attributes == a && p.value == Otel.MetricNumber.int 7
+            | _ => false)
+       | none => false)
+    check h "M7 delta histogram statistics exclude previous window values"
+      (match hist3Opt with
+       | some d =>
+           d.name == "delta_latency" && d.description == "delta latency" &&
+           d.unit == "ms" && d.resource == metricResource &&
+           d.scope == metricScope &&
+           (match d.points with
+            | [p] =>
+                p.attributes == a &&
+                p.explicitBounds == ([0, 5, 10] : List Float) &&
+                p.bucketCounts == [0, 1, 0, 0] && p.count == 1 &&
+                p.sum == some 1.5 && p.min == some 1.5 && p.max == some 1.5
+            | _ => false)
+       | none => false)
+    check h "M7 third delta window starts at previous collection time"
+      (match req3Opt, up3Opt, hist3Opt with
+       | some r, some u, some d =>
+           r.points.length == 1 && u.points.length == 1 && d.points.length == 1 &&
+           r.points.all (fun p => p.startUnixNano == 3000) &&
+           u.points.all (fun p => p.startUnixNano == 3000) &&
+           d.points.all (fun p => p.startUnixNano == 3000)
+       | _, _, _ => false)
+    check h "M7 third delta points have current collection time"
+      (match req3Opt, up3Opt, hist3Opt with
+       | some r, some u, some d =>
+           r.points.length == 1 && u.points.length == 1 && d.points.length == 1 &&
+           r.points.all (fun p => p.timeUnixNano == 4500) &&
+           u.points.all (fun p => p.timeUnixNano == 4500) &&
+           d.points.all (fun p => p.timeUnixNano == 4500)
+       | _, _, _ => false)
+    check h "M7 delta collection points are delta temporality"
+      (records3.all fun m =>
+        match m with
+        | .sum d => d.temporality == .delta
+        | .gauge _ => false
+        | .histogram d => d.temporality == .delta)
+  finally
+    shutdownProviderBounded provider
+    shutdownQueueBounded queue
+
 def checkMetrics (h : Harness) : IO Unit := do
   checkM1 h
   checkM2 h
@@ -555,5 +956,7 @@ def checkMetrics (h : Harness) : IO Unit := do
   checkM8 h
   checkM11 h
   checkM4 h
+  checkM6 h
+  checkM7 h
 
 end OtelTest

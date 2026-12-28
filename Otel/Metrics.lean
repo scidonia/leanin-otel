@@ -227,15 +227,29 @@ private def registerCollector (providerState : Std.Mutex ProviderState)
   providerState.atomically do
     modify fun st => { st with collectors := st.collectors ++ [collector] }
 
+private structure SumState where
+  windowStart : Nat := 0
+  groups : List (Attributes × MetricNumber) := []
+
+private structure HistogramState where
+  windowStart : Nat := 0
+  groups : List (Attributes × HistogramGroup) := []
+
 private def sumCollector (name : String) (options : InstrumentOptions) (monotonic : Bool)
     (scope : Scope) (resource : Resource) (temporality : AggregationTemporality)
-    (startUnixNano : Nat) (clock : Clock)
-    (state : Std.Mutex (List (Attributes × MetricNumber))) : IO (Option MetricData) := do
-  let groups ← state.atomically do pure (← get)
+    (clock : Clock) (state : Std.Mutex SumState) : IO (Option MetricData) := do
+  let now ← clock.nowUnixNanos
+  let (startUnixNano, groups) ← state.atomically do
+    let current ← get
+    match temporality with
+    | .cumulative =>
+        pure (current.windowStart, current.groups)
+    | .delta =>
+        set ({ windowStart := now, groups := [] } : SumState)
+        pure (current.windowStart, current.groups)
   if groups.isEmpty then
     pure none
   else
-    let now ← clock.nowUnixNanos
     let points := groups.map fun (attrs, value) =>
       ({ timeUnixNano := now
          value := value
@@ -277,14 +291,20 @@ private def gaugeCollector (name : String) (options : InstrumentOptions)
 
 private def histogramCollector (name : String) (options : HistogramOptions)
     (scope : Scope) (resource : Resource) (temporality : AggregationTemporality)
-    (startUnixNano : Nat) (clock : Clock)
-    (state : Std.Mutex (List (Attributes × HistogramGroup))) :
+    (clock : Clock) (state : Std.Mutex HistogramState) :
     IO (Option MetricData) := do
-  let groups ← state.atomically do pure (← get)
+  let now ← clock.nowUnixNanos
+  let (startUnixNano, groups) ← state.atomically do
+    let current ← get
+    match temporality with
+    | .cumulative =>
+        pure (current.windowStart, current.groups)
+    | .delta =>
+        set ({ windowStart := now, groups := [] } : HistogramState)
+        pure (current.windowStart, current.groups)
   if groups.isEmpty then
     pure none
   else
-    let now ← clock.nowUnixNanos
     let points := groups.map fun (attrs, group) =>
       ({ timeUnixNano := now
          count := group.count
@@ -304,42 +324,47 @@ private def histogramCollector (name : String) (options : HistogramOptions)
       resource := resource
       scope := scope }))
 
-private def sumRecorder (state : Std.Mutex (List (Attributes × MetricNumber))) :
+private def sumRecorder (state : Std.Mutex SumState) :
     MetricNumber → Attributes → IO Unit := fun value attributes => do
   let attrs := canonicalAttributes attributes
   state.atomically do
-    modify fun groups => addGroup groups attrs value
+    modify fun st => { st with groups := addGroup st.groups attrs value }
 
 private def makeCounter (providerState : Std.Mutex ProviderState) (scope : Scope)
     (resource : Resource) (clock : Clock) (temporality : AggregationTemporality)
     (startUnixNano : Nat) (name : String)
     (options : InstrumentOptions) : IO Counter := do
-  let state ← Std.Mutex.new ([] : List (Attributes × MetricNumber))
+  let state ← Std.Mutex.new
+    ({ windowStart := startUnixNano, groups := [] } : SumState)
   registerCollector providerState
-    (sumCollector name options true scope resource temporality startUnixNano clock state)
+    (sumCollector name options true scope resource temporality clock state)
   pure { record := sumRecorder state }
 
 private def makeUpDownCounter (providerState : Std.Mutex ProviderState) (scope : Scope)
     (resource : Resource) (clock : Clock) (temporality : AggregationTemporality)
     (startUnixNano : Nat) (name : String)
     (options : InstrumentOptions) : IO UpDownCounter := do
-  let state ← Std.Mutex.new ([] : List (Attributes × MetricNumber))
+  let state ← Std.Mutex.new
+    ({ windowStart := startUnixNano, groups := [] } : SumState)
   registerCollector providerState
-    (sumCollector name options false scope resource temporality startUnixNano clock state)
+    (sumCollector name options false scope resource temporality clock state)
   pure { record := sumRecorder state }
 
 private def makeHistogram (providerState : Std.Mutex ProviderState) (scope : Scope)
     (resource : Resource) (clock : Clock) (temporality : AggregationTemporality)
     (startUnixNano : Nat) (name : String)
     (options : HistogramOptions) : IO Histogram := do
-  let state ← Std.Mutex.new ([] : List (Attributes × HistogramGroup))
+  let state ← Std.Mutex.new
+    ({ windowStart := startUnixNano, groups := [] } : HistogramState)
   registerCollector providerState
-    (histogramCollector name options scope resource temporality startUnixNano clock state)
+    (histogramCollector name options scope resource temporality clock state)
   pure {
     record := fun value attributes => do
       let attrs := canonicalAttributes attributes
       state.atomically do
-        modify fun groups => addHistogramGroup groups attrs value options.explicitBounds }
+        modify fun st =>
+          { st with
+            groups := addHistogramGroup st.groups attrs value options.explicitBounds } }
 
 private def makeGauge (providerState : Std.Mutex ProviderState) (scope : Scope)
     (resource : Resource) (clock : Clock) (name : String)
