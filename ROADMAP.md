@@ -30,7 +30,9 @@ protocol-adapter telemetry contract. The 0.1 delivery remains in git history.
   `Otel/Log/Provider.lean` to convert that module to
   non-`module` style alongside the HTTP adapter conversion (amendment revision 11). G1 shares
   `README.md` and `AGENTS.md` to distinguish the root SDK's HTTP-only limits from the optional
-  `packages/grpc` OTLP/gRPC exporters and TLS support (amendment revision 12).
+  `packages/grpc` OTLP/gRPC exporters and TLS support (amendment revision 12). J1 shares
+  `README.md` and `AGENTS.md` to add the optional `packages/journald` package to the package
+  count, overview, tracked manifests, warningAsError and gate guidance (amendment revision 13).
 - **Late binding without abandoning explicit handles.** The API package provides inert defaults
   and an explicit optional global/current telemetry slot that `Otel.Install` can populate at
   startup. Explicit handles remain the deterministic path for tests and embedding and override
@@ -530,6 +532,27 @@ gate `nix develop -c lake build && nix develop -c lake test`.
           "basis": "shared-surface"
         }
       ]
+    },
+    {
+      "revision": 13,
+      "source": "#proposal",
+      "reason": "J1 adds the optional packages/journald package; root README and AGENTS package/overview/manifest/gate claims are stale and J1 owns no root docs",
+      "changes": [
+        {
+          "item": "J1",
+          "field": "ownedPaths",
+          "kind": "ownership",
+          "from": [
+            "packages/journald"
+          ],
+          "to": [
+            "packages/journald",
+            "README.md",
+            "AGENTS.md"
+          ],
+          "basis": "shared-surface"
+        }
+      ]
     }
   ],
   "collector": "dag/otel-0.2",
@@ -732,7 +755,9 @@ gate `nix develop -c lake build && nix develop -c lake test`.
         "LOG_SINK"
       ],
       "ownedPaths": [
-        "packages/journald/"
+        "packages/journald",
+        "README.md",
+        "AGENTS.md"
       ],
       "profile": "Standard",
       "workflow": "build-first",
