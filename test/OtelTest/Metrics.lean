@@ -442,6 +442,111 @@ private def checkM11 (h : Harness) : IO Unit := do
   finally
     shutdownQueueBounded unrelatedQueue
 
+private def checkM4 (h : Harness) : IO Unit := do
+  let clock ← Otel.Testing.ManualClock.new 1000 0
+  let exporter ← Otel.Testing.InMemoryExporter.new (α := Otel.MetricData) "metrics-m4"
+  let queue ← Otel.ExportQueue.create .metrics exporter.exporter
+    { capacity := 64, batchSize := 1, batchDelayMillis := 0 }
+  let provider ← Otel.MeterProvider.create
+    { scope := metricScope, resource := metricResource, clock := clock.clock,
+      temporality := .cumulative, exportIntervalMs := 0, queue := some queue }
+  try
+    let histogram ← provider.meter.histogram "latency"
+      { description := "request latency", unit := "ms", explicitBounds := [0, 5, 10] }
+    let _ ← provider.meter.histogram "unrecorded"
+      { description := "unused histogram", unit := "ms", explicitBounds := [1, 2] }
+    let a : Otel.Attributes := [("route", Otel.Value.string "/a")]
+    let bInput : Otel.Attributes :=
+      [("route", Otel.Value.string "/b"), ("method", Otel.Value.string "GET")]
+    let bCanonical : Otel.Attributes :=
+      [("method", Otel.Value.string "GET"), ("route", Otel.Value.string "/b")]
+    histogram.record (-2.5) a
+    histogram.record 0 a
+    histogram.record 2.5 a
+    histogram.record 5 a
+    histogram.record 7.5 a
+    histogram.record 10 a
+    histogram.record 15.5 a
+    histogram.record 1.5 bInput
+    histogram.record 12 bInput
+    clock.setUnixNanos 2000
+    provider.flush
+    let records ← exporter.records
+    let batches ← exporter.batches
+    let histOpt : Option Otel.HistogramData :=
+      match onlyMetric? records with
+      | some (.histogram d) => some d
+      | _ => none
+    check h "M4 histogram emits one cumulative histogram metric"
+      (match onlyMetric? records with
+       | some (.histogram d) =>
+           d.temporality == .cumulative &&
+           batches.length == 1 &&
+           (match batches, records with
+            | [batch], [m] => batch == [m]
+            | _, _ => false)
+       | _ => false)
+    check h "M4 histogram with no records emits no metric"
+      (records.length == 1 && batches.length == 1 &&
+       (match onlyMetric? records with
+        | some (.histogram d) => d.name == "latency"
+        | _ => false))
+    check h "M4 histogram metadata matches instrument and provider"
+      (match histOpt with
+       | some d =>
+           d.name == "latency" && d.description == "request latency" &&
+           d.unit == "ms" && d.temporality == .cumulative &&
+           d.resource == metricResource && d.scope == metricScope
+       | none => false)
+    let points := match histOpt with | some d => d.points | none => []
+    let pointFor (attrs : Otel.Attributes) : Option Otel.HistogramPoint :=
+      points.find? (fun p => p.attributes == attrs)
+    let paOpt := pointFor a
+    let pbOpt := pointFor bCanonical
+    check h "M4 histogram explicit bounds are preserved exactly"
+      (points.length == 2 &&
+       points.all (fun p => p.explicitBounds == ([0, 5, 10] : List Float)))
+    check h "M4 histogram point buckets have length bounds plus one"
+      (points.length == 2 && points.all (fun p => p.bucketCounts.length == 4))
+    check h "M4 values below first bound and equal to bounds count inclusively"
+      (match paOpt with
+       | some p => p.attributes == a && p.bucketCounts == [2, 2, 2, 1]
+       | none => false)
+    check h "M4 value above last bound counts in the overflow bucket"
+      (match paOpt with
+       | some p =>
+           (match p.bucketCounts.drop 3 with
+            | n :: _ => n == 1
+            | [] => false)
+       | none => false)
+    check h "M4 histogram count sum min and max are exact"
+      (match paOpt with
+       | some p =>
+           p.count == 7 && p.sum == some 38.0 &&
+           p.min == some (-2.5) && p.max == some 15.5
+       | none => false)
+    check h "M4 histogram has one point per attribute group"
+      (points.length == 2 &&
+       (points.filter (fun p => p.attributes == a)).length == 1 &&
+       (points.filter (fun p => p.attributes == bCanonical)).length == 1)
+    check h "M4 histogram canonical attributes retain all pairs"
+      (match pbOpt with
+       | some p => p.attributes == bCanonical
+       | none => false)
+    check h "M4 second group bucket counts and statistics are exact"
+      (match pbOpt with
+       | some p =>
+           p.attributes == bCanonical &&
+           p.bucketCounts == [0, 1, 0, 1] && p.count == 2 &&
+           p.sum == some 13.5 && p.min == some 1.5 && p.max == some 12.0
+       | none => false)
+    check h "M4 histogram point timestamps match provider start and collection time"
+      (points.length == 2 &&
+       points.all (fun p => p.startUnixNano == 1000 && p.timeUnixNano == 2000))
+  finally
+    shutdownProviderBounded provider
+    shutdownQueueBounded queue
+
 def checkMetrics (h : Harness) : IO Unit := do
   checkM1 h
   checkM2 h
@@ -449,5 +554,6 @@ def checkMetrics (h : Harness) : IO Unit := do
   checkM5 h
   checkM8 h
   checkM11 h
+  checkM4 h
 
 end OtelTest

@@ -25,6 +25,14 @@ structure InstrumentOptions where
   unit : String := ""
   deriving Repr, BEq, Inhabited
 
+/-- Description, unit and creation options for a histogram. -/
+structure HistogramOptions where
+  description : String := ""
+  unit : String := ""
+  explicitBounds : List Float :=
+    [0, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000]
+  deriving Repr, BEq, Inhabited
+
 /-- Synchronous monotonic counter. Records non-negative increments. -/
 structure Counter where
   record : MetricNumber → Attributes → IO Unit
@@ -73,12 +81,17 @@ def recordInt (g : Gauge) (value : Int) (attributes : Attributes := []) : IO Uni
 
 end Gauge
 
+/-- Synchronous histogram with explicit bucket bounds. -/
+structure Histogram where
+  record : Float → Attributes → IO Unit
+
 /-- Instrument factory bound to one provider and scope. -/
 structure Meter where
   scope : Scope
   counter : String → InstrumentOptions → IO Counter
   upDownCounter : String → InstrumentOptions → IO UpDownCounter
   gauge : String → InstrumentOptions → IO Gauge
+  histogram : String → HistogramOptions → IO Histogram
 
 /-- Provider configuration. `queue = none` selects the inert no-op provider. -/
 structure MeterProviderConfig where
@@ -141,6 +154,56 @@ private def addGroup (groups : List (Attributes × MetricNumber)) (attrs : Attri
           (key, addNumber current value) :: rest
         else
           (key, current) :: go rest
+  go groups
+
+private structure HistogramGroup where
+  count : Nat := 0
+  sum : Float := 0
+  min : Option Float := none
+  max : Option Float := none
+  bucketCounts : List Nat := []
+
+private def emptyBuckets (bounds : List Float) : List Nat :=
+  List.replicate (bounds.length + 1) 0
+
+private def bucketIndex (bounds : List Float) (value : Float) : Nat :=
+  let rec go : List Float → Nat → Nat
+    | [], i => i
+    | bound :: rest, i => if value ≤ bound then i else go rest (i + 1)
+  go bounds 0
+
+private def bumpBucket (index : Nat) : List Nat → List Nat
+  | [] => []
+  | count :: rest =>
+      if index == 0 then (count + 1) :: rest
+      else count :: bumpBucket (index - 1) rest
+
+private def recordHistogramGroup (group : HistogramGroup) (value : Float)
+    (bucket : Nat) : HistogramGroup :=
+  { count := group.count + 1
+    sum := group.sum + value
+    min := some (match group.min with
+      | none => value
+      | some current => if value < current then value else current)
+    max := some (match group.max with
+      | none => value
+      | some current => if value > current then value else current)
+    bucketCounts := bumpBucket bucket group.bucketCounts }
+
+private def addHistogramGroup (groups : List (Attributes × HistogramGroup))
+    (attrs : Attributes) (value : Float) (bounds : List Float) :
+    List (Attributes × HistogramGroup) :=
+  let bucket := bucketIndex bounds value
+  let rec go : List (Attributes × HistogramGroup) →
+      List (Attributes × HistogramGroup)
+    | [] =>
+        [(attrs, recordHistogramGroup
+          { bucketCounts := emptyBuckets bounds } value bucket)]
+    | (key, group) :: rest =>
+        if key == attrs then
+          (key, recordHistogramGroup group value bucket) :: rest
+        else
+          (key, group) :: go rest
   go groups
 
 private def putGroup (groups : List (Attributes × MetricNumber)) (attrs : Attributes)
@@ -212,6 +275,35 @@ private def gaugeCollector (name : String) (options : InstrumentOptions)
       resource := resource
       scope := scope }))
 
+private def histogramCollector (name : String) (options : HistogramOptions)
+    (scope : Scope) (resource : Resource) (temporality : AggregationTemporality)
+    (startUnixNano : Nat) (clock : Clock)
+    (state : Std.Mutex (List (Attributes × HistogramGroup))) :
+    IO (Option MetricData) := do
+  let groups ← state.atomically do pure (← get)
+  if groups.isEmpty then
+    pure none
+  else
+    let now ← clock.nowUnixNanos
+    let points := groups.map fun (attrs, group) =>
+      ({ timeUnixNano := now
+         count := group.count
+         explicitBounds := options.explicitBounds
+         bucketCounts := group.bucketCounts
+         startUnixNano := startUnixNano
+         attributes := attrs
+         sum := some group.sum
+         min := group.min
+         max := group.max } : HistogramPoint)
+    pure (some (.histogram {
+      name := name
+      points := points
+      description := options.description
+      unit := options.unit
+      temporality := temporality
+      resource := resource
+      scope := scope }))
+
 private def sumRecorder (state : Std.Mutex (List (Attributes × MetricNumber))) :
     MetricNumber → Attributes → IO Unit := fun value attributes => do
   let attrs := canonicalAttributes attributes
@@ -236,6 +328,19 @@ private def makeUpDownCounter (providerState : Std.Mutex ProviderState) (scope :
     (sumCollector name options false scope resource temporality startUnixNano clock state)
   pure { record := sumRecorder state }
 
+private def makeHistogram (providerState : Std.Mutex ProviderState) (scope : Scope)
+    (resource : Resource) (clock : Clock) (temporality : AggregationTemporality)
+    (startUnixNano : Nat) (name : String)
+    (options : HistogramOptions) : IO Histogram := do
+  let state ← Std.Mutex.new ([] : List (Attributes × HistogramGroup))
+  registerCollector providerState
+    (histogramCollector name options scope resource temporality startUnixNano clock state)
+  pure {
+    record := fun value attributes => do
+      let attrs := canonicalAttributes attributes
+      state.atomically do
+        modify fun groups => addHistogramGroup groups attrs value options.explicitBounds }
+
 private def makeGauge (providerState : Std.Mutex ProviderState) (scope : Scope)
     (resource : Resource) (clock : Clock) (name : String)
     (options : InstrumentOptions) : IO Gauge := do
@@ -257,14 +362,17 @@ private def meterWithQueue (providerState : Std.Mutex ProviderState) (scope : Sc
     upDownCounter := fun name options =>
       makeUpDownCounter providerState scope resource clock temporality startUnixNano name options
     gauge := fun name options =>
-      makeGauge providerState scope resource clock name options }
+      makeGauge providerState scope resource clock name options
+    histogram := fun name options =>
+      makeHistogram providerState scope resource clock temporality startUnixNano name options }
 
 private def inertMeter (scope : Scope) : Meter :=
   {
     scope := scope
     counter := fun _ _ => pure { record := fun _ _ => pure () }
     upDownCounter := fun _ _ => pure { record := fun _ _ => pure () }
-    gauge := fun _ _ => pure { record := fun _ _ => pure () } }
+    gauge := fun _ _ => pure { record := fun _ _ => pure () }
+    histogram := fun _ _ => pure { record := fun _ _ => pure () } }
 
 private def inertProvider (scope : Scope) (resource : Resource) (clock : Clock)
     (temporality : AggregationTemporality) : MeterProvider :=
