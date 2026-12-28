@@ -2,6 +2,7 @@ module
 
 public import Otel.Json
 public import Otel.Data
+public import Otel.Otlp.Protobuf
 
 public section
 
