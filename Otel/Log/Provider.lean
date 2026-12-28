@@ -1,21 +1,17 @@
-module
-
-public import Otel.Log
-public import Otel.Data
-public import Otel.Clock
-public import Otel.Config
-public import Otel.Export
-public import Otel.Export.Console
-public import Otel.Export.File
-public import Otel.Export.OtlpHttp
-public import Otel.Export.Transport
+import Otel.Log
+import Otel.Data
+import Otel.Clock
+import Otel.Config
+import Otel.Export
+import Otel.Export.Console
+import Otel.Export.File
+import Otel.Export.OtlpHttp
+import Otel.Export.Transport
 
 /-!
 Logger providers binding log handles to a resource, clock and optional export queue, plus the
 built-in stdout, stderr, rotating file and OTLP log sinks wrapping the existing exporters.
 -/
-
-public section
 
 namespace Otel
 
