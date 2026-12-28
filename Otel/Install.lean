@@ -10,6 +10,8 @@ public import Otel.Export.File
 public import Otel.Tracer.Provider
 public import Otel.Log.Provider
 public import Otel.Metrics.Provider
+public import Otel.Global
+public import Otel.Telemetry
 
 /-!
 Installation of a telemetry bundle from resolved configuration and a resource.
@@ -37,9 +39,15 @@ warnings. Parse warnings are preserved as `.config` entries before install warni
 warning's message is emitted once through `Options.warn` in the same order and returned in
 `Telemetry.warnings`.
 
+Every installation populates the process-global telemetry slot (`Otel.Global`) with its tracer,
+logger and meter handles and captures the returned generation token. `Telemetry.shutdown`
+clears the slot only when that token is still current, so shutting down an older bundle does not
+remove a newer installation; calling `Otel.Global.clearTelemetry` resets the slot explicitly.
+
 `Telemetry.flush` performs the metric provider flush and flushes the active trace and log queues.
 `Telemetry.shutdown` stops the metric provider (with its final collection), flushes each active
-queue, then shuts down each active queue in canonical order; repeated shutdown is idempotent.
+queue, shuts down each active queue in canonical order, then clears the global slot if its
+generation still matches; repeated shutdown is idempotent.
 -/
 
 public section
@@ -267,6 +275,12 @@ private def installCore (config : Config) (resource : Resource)
             queue := some queue }
     | none => pure (MeterProvider.inert scope resource)
 
+  let tracer : Tracer := tracerProvider.tracer
+  let meter : Meter := meterProvider.meter
+  let globalSlotGeneration ←
+    Otel.Global.setTelemetry
+      { tracer := tracer, logger := logger, meter := meter }
+
   let flush : IO Unit := do
     meterProvider.flush
     match tracesQueue with
@@ -296,8 +310,7 @@ private def installCore (config : Config) (resource : Resource)
     match metricsQueue with
     | some queue => queue.shutdown
     | none => pure ()
-
-  let tracer : Tracer := tracerProvider.tracer
+    Otel.Global.clearIfGeneration globalSlotGeneration
 
   for warning in warnings do
     options.warn warning.message

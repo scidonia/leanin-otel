@@ -66,12 +66,12 @@ private def mkTestEnv : IO TestEnv := do
       failures := failures
       opts := opts }
 
-private def registerBundle (bundles : IO.Ref (List Telemetry))
-    (bundle : Telemetry) : IO Telemetry := do
+private def registerBundle (bundles : IO.Ref (List Otel.Install.Telemetry))
+    (bundle : Otel.Install.Telemetry) : IO Otel.Install.Telemetry := do
   bundles.modify (· ++ [bundle])
   pure bundle
 
-private def shutdownAll (bundles : IO.Ref (List Telemetry)) : IO Unit := do
+private def shutdownAll (bundles : IO.Ref (List Otel.Install.Telemetry)) : IO Unit := do
   let bs ← bundles.get
   for b in bs do
     let _ ← runBounded b.shutdown
@@ -219,7 +219,7 @@ private def newRequests (requests before : List HttpReq) : List HttpReq :=
 
 private def checkIn1 (h : Harness) : IO Unit := do
   let te ← mkTestEnv
-  let bundles ← IO.mkRef ([] : List Telemetry)
+  let bundles ← IO.mkRef ([] : List Otel.Install.Telemetry)
   try
     let in1Env : List (String × String) :=
       [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
@@ -385,7 +385,7 @@ private def checkIn1 (h : Harness) : IO Unit := do
 
 private def checkIn2 (h : Harness) : IO Unit := do
   let te ← mkTestEnv
-  let bundles ← IO.mkRef ([] : List Telemetry)
+  let bundles ← IO.mkRef ([] : List Otel.Install.Telemetry)
   try
     let in2Env : List (String × String) :=
       [ ("OTEL_SDK_DISABLED", "true")
@@ -425,7 +425,7 @@ private def checkIn3 (h : Harness) : IO Unit := do
     , ("unset endpoint", []) ]
   for (caseLabel, env) in cases do
     let te ← mkTestEnv
-    let bundles ← IO.mkRef ([] : List Telemetry)
+    let bundles ← IO.mkRef ([] : List Otel.Install.Telemetry)
     try
       let parsed := Config.parse env
       let bundle ← registerBundle bundles
@@ -460,7 +460,7 @@ private def checkIn3 (h : Harness) : IO Unit := do
 
 private def checkIn4 (h : Harness) : IO Unit := do
   let teA ← mkTestEnv
-  let bundlesA ← IO.mkRef ([] : List Telemetry)
+  let bundlesA ← IO.mkRef ([] : List Otel.Install.Telemetry)
   try
     let in4aEnv : List (String × String) :=
       [ ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
@@ -521,7 +521,7 @@ private def checkIn4 (h : Harness) : IO Unit := do
   finally
     shutdownAll bundlesA
   let teB ← mkTestEnv
-  let bundlesB ← IO.mkRef ([] : List Telemetry)
+  let bundlesB ← IO.mkRef ([] : List Otel.Install.Telemetry)
   try
     let in4bEnv : List (String × String) :=
       [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318/")
@@ -587,7 +587,7 @@ private def checkIn4 (h : Harness) : IO Unit := do
 
 private def checkIn5 (h : Harness) : IO Unit := do
   let teA ← mkTestEnv
-  let bundlesA ← IO.mkRef ([] : List Telemetry)
+  let bundlesA ← IO.mkRef ([] : List Otel.Install.Telemetry)
   try
     let in5aEnv : List (String × String) :=
       [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
@@ -631,7 +631,7 @@ private def checkIn5 (h : Harness) : IO Unit := do
   finally
     shutdownAll bundlesA
   let teB ← mkTestEnv
-  let bundlesB ← IO.mkRef ([] : List Telemetry)
+  let bundlesB ← IO.mkRef ([] : List Otel.Install.Telemetry)
   try
     let in5bConfig : Config :=
       { traces :=
@@ -668,7 +668,7 @@ private def checkIn5 (h : Harness) : IO Unit := do
 
 private def checkIn6 (h : Harness) : IO Unit := do
   let teA ← mkTestEnv
-  let bundlesA ← IO.mkRef ([] : List Telemetry)
+  let bundlesA ← IO.mkRef ([] : List Otel.Install.Telemetry)
   try
     let in6aEnv : List (String × String) :=
       [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
@@ -733,7 +733,7 @@ private def checkIn6 (h : Harness) : IO Unit := do
   finally
     shutdownAll bundlesA
   let teB ← mkTestEnv
-  let bundlesB ← IO.mkRef ([] : List Telemetry)
+  let bundlesB ← IO.mkRef ([] : List Otel.Install.Telemetry)
   try
     let in6bEnv : List (String × String) :=
       [ ("OTEL_TRACES_EXPORTER", "console")
@@ -769,7 +769,7 @@ private def checkIn6 (h : Harness) : IO Unit := do
   finally
     shutdownAll bundlesB
   let teC ← mkTestEnv
-  let bundlesC ← IO.mkRef ([] : List Telemetry)
+  let bundlesC ← IO.mkRef ([] : List Otel.Install.Telemetry)
   try
     let in6cEnv : List (String × String) :=
       [ ("OTEL_TRACES_EXPORTER", "file")
@@ -810,7 +810,7 @@ private def checkIn6 (h : Harness) : IO Unit := do
   finally
     shutdownAll bundlesC
   let teD ← mkTestEnv
-  let bundlesD ← IO.mkRef ([] : List Telemetry)
+  let bundlesD ← IO.mkRef ([] : List Otel.Install.Telemetry)
   try
     let in6dEnv : List (String × String) :=
       [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
@@ -848,7 +848,7 @@ private def checkIn6 (h : Harness) : IO Unit := do
 
 private def checkIn7 (h : Harness) : IO Unit := do
   let teA ← mkTestEnv
-  let bundlesA ← IO.mkRef ([] : List Telemetry)
+  let bundlesA ← IO.mkRef ([] : List Otel.Install.Telemetry)
   try
     let in7aEnv : List (String × String) :=
       [ ("OTEL_SERVICE_NAME", "checkout")
@@ -906,7 +906,7 @@ private def checkIn7 (h : Harness) : IO Unit := do
   finally
     shutdownAll bundlesA
   let teB ← mkTestEnv
-  let bundlesB ← IO.mkRef ([] : List Telemetry)
+  let bundlesB ← IO.mkRef ([] : List Otel.Install.Telemetry)
   try
     let in7bEnv : List (String × String) :=
       [("OTEL_RESOURCE_ATTRIBUTES", "service.name=billing,user=kept")]
@@ -927,7 +927,7 @@ private def checkIn7 (h : Harness) : IO Unit := do
   finally
     shutdownAll bundlesB
   let teC ← mkTestEnv
-  let bundlesC ← IO.mkRef ([] : List Telemetry)
+  let bundlesC ← IO.mkRef ([] : List Otel.Install.Telemetry)
   try
     let in7cEnv : List (String × String) :=
       [ ("OTEL_SERVICE_NAME", "real")
@@ -950,7 +950,7 @@ private def checkIn7 (h : Harness) : IO Unit := do
 
 private def checkIn8 (h : Harness) : IO Unit := do
   let te ← mkTestEnv
-  let bundles ← IO.mkRef ([] : List Telemetry)
+  let bundles ← IO.mkRef ([] : List Otel.Install.Telemetry)
   try
     let in8Env : List (String × String) :=
       [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
@@ -1073,6 +1073,100 @@ private def checkIn8 (h : Harness) : IO Unit := do
   finally
     shutdownAll bundles
 
+private def checkIn9 (h : Harness) : IO Unit := do
+  let in9Env : List (String × String) :=
+    [ ("OTEL_TRACES_EXPORTER", "none")
+    , ("OTEL_LOGS_EXPORTER", "console")
+    , ("OTEL_METRICS_EXPORTER", "none")
+    , ("OTEL_CONSOLE_FORMAT", "flat")
+    , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
+  let parsed := Config.parse in9Env
+  Otel.Global.clearTelemetry
+  let teA ← mkTestEnv
+  let teB ← mkTestEnv
+  let bundles ← IO.mkRef ([] : List Otel.Install.Telemetry)
+  try
+    check h "IN9 global slot is empty before install"
+      (← Otel.Global.currentTelemetry).isNone
+    let bundleA ← registerBundle bundles
+      (← Otel.Install.installFromParseResult parsed teA.opts)
+    check h "IN9 install populates global slot"
+      (← Otel.Global.currentTelemetry).isSome
+    Logger.info Otel.Global.logger (Value.string "in9-a-log")
+    checkEq h "IN9 bundle A flush bounded" ((← runBounded bundleA.flush) == some ()) true
+    checkEq h "IN9 global logger resolves bundle A" (← teA.console.get).length 1
+    checkEq h "IN9 bundle B console untouched" (← teB.console.get) ([] : List String)
+
+    let bundleB ← registerBundle bundles
+      (← Otel.Install.installFromParseResult parsed teB.opts)
+    check h "IN9 second install replaces global slot"
+      (← Otel.Global.currentTelemetry).isSome
+    Logger.info Otel.Global.logger (Value.string "in9-b-log")
+    checkEq h "IN9 bundle B flush bounded" ((← runBounded bundleB.flush) == some ()) true
+    checkEq h "IN9 global logger resolves bundle B" (← teB.console.get).length 1
+    checkEq h "IN9 bundle A console unchanged by B" (← teA.console.get).length 1
+
+    Logger.info bundleA.logger (Value.string "in9-a-explicit-log")
+    checkEq h "IN9 explicit bundle A flush bounded"
+      ((← runBounded bundleA.flush) == some ()) true
+    checkEq h "IN9 explicit bundle A exports to own provider while slot holds bundle B"
+      (← teA.console.get).length 2
+    checkEq h "IN9 explicit bundle A does not write through slot bundle B"
+      (← teB.console.get).length 1
+
+    checkEq h "IN9 older bundle shutdown bounded"
+      ((← runBounded bundleA.shutdown) == some ()) true
+    check h "IN9 older bundle shutdown leaves newer slot installed"
+      (← Otel.Global.currentTelemetry).isSome
+    Logger.info Otel.Global.logger (Value.string "in9-b-log-2")
+    checkEq h "IN9 bundle B flush after older shutdown bounded"
+      ((← runBounded bundleB.flush) == some ()) true
+    checkEq h "IN9 global logger still resolves bundle B" (← teB.console.get).length 2
+
+    checkEq h "IN9 matching bundle shutdown bounded"
+      ((← runBounded bundleB.shutdown) == some ()) true
+    check h "IN9 matching shutdown clears global slot"
+      (← Otel.Global.currentTelemetry).isNone
+    checkEq h "IN9 repeated shutdown bounded"
+      ((← runBounded bundleB.shutdown) == some ()) true
+    check h "IN9 repeated shutdown keeps slot clear"
+      (← Otel.Global.currentTelemetry).isNone
+
+    let bundleC ← registerBundle bundles
+      (← Otel.Install.installFromParseResult parsed teA.opts)
+    Otel.Global.clearTelemetry
+    check h "IN9 clearTelemetry clears global slot"
+      (← Otel.Global.currentTelemetry).isNone
+    let bundleD ← registerBundle bundles
+      (← Otel.Install.installFromParseResult parsed teB.opts)
+    check h "IN9 install after clearTelemetry populates global slot"
+      (← Otel.Global.currentTelemetry).isSome
+    checkEq h "IN9 pre-clear bundle shutdown bounded"
+      ((← runBounded bundleC.shutdown) == some ()) true
+    check h "IN9 pre-clear bundle shutdown cannot clear newer generation"
+      (← Otel.Global.currentTelemetry).isSome
+    checkEq h "IN9 newest bundle shutdown bounded"
+      ((← runBounded bundleD.shutdown) == some ()) true
+    check h "IN9 newest bundle shutdown clears global slot"
+      (← Otel.Global.currentTelemetry).isNone
+
+    let disabledParsed := Config.parse [("OTEL_SDK_DISABLED", "true")]
+    let teDisabled ← mkTestEnv
+    let disabledBundle ← registerBundle bundles
+      (← Otel.Install.installFromParseResult disabledParsed teDisabled.opts)
+    check h "IN9 disabled install populates global slot"
+      (← Otel.Global.currentTelemetry).isSome
+    check h "IN9 disabled install bundle is inert" disabledBundle.isInert
+    let disabledSpan ← Otel.Global.tracer.startSpan "in9-disabled-span"
+    check h "IN9 disabled slot tracer is non-recording" (!disabledSpan.isRecording)
+    checkEq h "IN9 disabled bundle shutdown bounded"
+      ((← runBounded disabledBundle.shutdown) == some ()) true
+    check h "IN9 disabled bundle shutdown clears global slot"
+      (← Otel.Global.currentTelemetry).isNone
+  finally
+    shutdownAll bundles
+    Otel.Global.clearTelemetry
+
 def checkInstall (h : Harness) : IO Unit := do
   checkIn1 h
   checkIn2 h
@@ -1082,5 +1176,6 @@ def checkInstall (h : Harness) : IO Unit := do
   checkIn6 h
   checkIn7 h
   checkIn8 h
+  checkIn9 h
 
 end OtelTest

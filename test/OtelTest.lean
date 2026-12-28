@@ -13,6 +13,7 @@ import OtelTest.Console
 import OtelTest.File
 import OtelTest.LeanIn
 import OtelTest.Install
+import OtelTest.Global
 import OtelTest.Collector
 import OtelTest.E2E
 import OtelTest.ApiPackage
@@ -38,6 +39,7 @@ def main : IO UInt32 :=
     ("file", checkFile),
     ("leanin", checkLeanIn),
     ("install", checkInstall),
+    ("global", checkGlobal),
     ("collector", checkCollector),
     ("e2e", checkE2E),
     ("apiPackage", checkApiPackage),

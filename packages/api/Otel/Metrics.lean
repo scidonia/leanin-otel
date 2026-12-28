@@ -10,6 +10,13 @@ Synchronous metric instrument and meter handles.
 
 Instruments expose recording closures; the meter handle groups instrument factories under a
 scope and provides an inert default whose instruments do nothing.
+
+Creation-before-install contract: `Meter.dynamicWith` resolves the current meter when an
+instrument is created, not when it records. An instrument created through `Otel.Global.meter`
+while the slot is empty is inert permanently and does not bind to a provider installed later; an
+instrument created after installation binds to the installed meter for its lifetime. Inert
+instruments record without attribute canonicalization, clock reads, formatting, enqueue or
+per-record allocation.
 -/
 
 public section
@@ -36,6 +43,10 @@ structure Counter where
 
 namespace Counter
 
+/-- The shared inert counter: recording does nothing. -/
+def inert : Counter :=
+  { record := fun _ _ => pure () }
+
 /-- Add a floating-point increment. -/
 def add (c : Counter) (value : Float) (attributes : Attributes := []) : IO Unit :=
   c.record (.double value) attributes
@@ -51,6 +62,10 @@ structure UpDownCounter where
   record : MetricNumber → Attributes → IO Unit
 
 namespace UpDownCounter
+
+/-- The shared inert up-down counter: recording does nothing. -/
+def inert : UpDownCounter :=
+  { record := fun _ _ => pure () }
 
 /-- Add a floating-point increment. -/
 def add (c : UpDownCounter) (value : Float) (attributes : Attributes := []) : IO Unit :=
@@ -68,6 +83,10 @@ structure Gauge where
 
 namespace Gauge
 
+/-- The shared inert gauge: recording does nothing. -/
+def inert : Gauge :=
+  { record := fun _ _ => pure () }
+
 /-- Record a floating-point observation. -/
 def recordFloat (g : Gauge) (value : Float) (attributes : Attributes := []) : IO Unit :=
   g.record (.double value) attributes
@@ -82,6 +101,14 @@ end Gauge
 structure Histogram where
   record : Float → Attributes → IO Unit
 
+namespace Histogram
+
+/-- The shared inert histogram: recording does nothing. -/
+def inert : Histogram :=
+  { record := fun _ _ => pure () }
+
+end Histogram
+
 /-- Instrument factory bound to one provider and scope. -/
 structure Meter where
   scope : Scope
@@ -92,13 +119,37 @@ structure Meter where
 
 namespace Meter
 
-/-- An inert meter whose instrument factories return no-op handles. -/
+/-- An inert meter whose instrument factories return the shared inert handles. -/
 def inert (scope : Scope := {}) : Meter :=
   { scope := scope
-    counter := fun _ _ => pure { record := fun _ _ => pure () }
-    upDownCounter := fun _ _ => pure { record := fun _ _ => pure () }
-    gauge := fun _ _ => pure { record := fun _ _ => pure () }
-    histogram := fun _ _ => pure { record := fun _ _ => pure () } }
+    counter := fun _ _ => pure Counter.inert
+    upDownCounter := fun _ _ => pure UpDownCounter.inert
+    gauge := fun _ _ => pure Gauge.inert
+    histogram := fun _ _ => pure Histogram.inert }
+
+/-- Create a meter whose factories resolve the active meter when an instrument is created.
+
+Each factory awaits `resolve`; when it yields `none` the factory returns the shared inert
+instrument, which stays inert for its lifetime. See the creation-before-install contract in the
+module documentation. -/
+def dynamicWith (resolve : IO (Option Meter)) : Meter :=
+  { scope := {}
+    counter := fun name options => do
+      match ← resolve with
+      | some meter => meter.counter name options
+      | none => pure Counter.inert
+    upDownCounter := fun name options => do
+      match ← resolve with
+      | some meter => meter.upDownCounter name options
+      | none => pure UpDownCounter.inert
+    gauge := fun name options => do
+      match ← resolve with
+      | some meter => meter.gauge name options
+      | none => pure Gauge.inert
+    histogram := fun name options => do
+      match ← resolve with
+      | some meter => meter.histogram name options
+      | none => pure Histogram.inert }
 
 end Meter
 
