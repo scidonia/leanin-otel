@@ -21,6 +21,7 @@ inductive ExporterKind where
 inductive Protocol where
   | httpJson
   | httpProtobuf
+  | grpc
   | unsupported (name : String)
   deriving Repr, BEq, Inhabited
 
@@ -73,6 +74,15 @@ structure SignalConfig where
   `OTEL_EXPORTER_OTLP_CERTIFICATE` or the per-signal `_TRACES_` / `_LOGS_` / `_METRICS_`
   variable; `none` uses the platform trust store. -/
   certificate : Option String := none
+  /-- Optional PEM client certificate file path for mutual TLS, from
+  `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` or the matching per-signal variable. -/
+  clientCertificate : Option String := none
+  /-- Optional PEM client private key file path for mutual TLS, from
+  `OTEL_EXPORTER_OTLP_CLIENT_KEY` or the matching per-signal variable. -/
+  clientKey : Option String := none
+  /-- Optional TLS server name override, from `OTEL_EXPORTER_OTLP_TLS_SERVER_NAME` or
+  the matching per-signal variable. -/
+  serverName : Option String := none
   enabled : Bool := false
   deriving Repr, BEq, Inhabited
 
@@ -228,7 +238,7 @@ private def unsupportedProtocolWarning (var value : String) : Warning :=
   { code := .unsupportedProtocol
     «variable» := var
     value := value
-    message := s!"{var}: unsupported protocol '{value}'; OTLP disabled (supported: http/json, http/protobuf)" }
+    message := s!"{var}: unsupported protocol '{value}'; OTLP disabled (supported: grpc, http/json, http/protobuf)" }
 
 private def missingOtlpEndpointWarning (var : String) : Warning :=
   { code := .missingOtlpEndpoint
@@ -295,6 +305,7 @@ private def parseProtocolVar (var : String) (raw : Option String) :
       let low := t.toLower
       if low == "http/json" then (some .httpJson, [])
       else if low == "http/protobuf" then (some .httpProtobuf, [])
+      else if low == "grpc" then (some .grpc, [])
       else (some (.unsupported low), [unsupportedProtocolWarning var t])
 
 private def parseHeadersVar (var : String) (raw : Option String) :
@@ -432,13 +443,29 @@ private def stripTrailingSlashes (s : String) : String :=
   String.ofList (dropLeadingSlashRev s.toList.reverse).reverse
 
 private def resolveEndpoint (specificRaw : Option String) (generic : Option String)
-    (path : String) : Option String :=
+    (protocol : Protocol) (path : String) : Option String :=
   match trimmedNonempty? specificRaw with
   | some endpoint => some endpoint
   | none =>
-      match generic with
-      | some base => some (stripTrailingSlashes base ++ path)
-      | none => none
+      match protocol with
+      | .grpc =>
+          match generic with
+          | some base => some (stripTrailingSlashes base)
+          | none => some "http://localhost:4317"
+      | _ =>
+          match generic with
+          | some base => some (stripTrailingSlashes base ++ path)
+          | none => none
+
+private def parseTlsFields (get : String → Option String) (signalPrefix : String) :
+    Option String × Option String × Option String × Option String :=
+  let inherit (key : String) : Option String :=
+    let generic := trimmedNonempty? (get s!"OTEL_EXPORTER_OTLP_{key}")
+    match trimmedNonempty? (get s!"OTEL_EXPORTER_OTLP_{signalPrefix}{key}") with
+    | some path => some path
+    | none => generic
+  (inherit "CERTIFICATE", inherit "CLIENT_CERTIFICATE", inherit "CLIENT_KEY",
+    inherit "TLS_SERVER_NAME")
 
 private def parseExporterToken? : String → Option ExporterKind
   | "none" => some .none
@@ -484,6 +511,7 @@ private def filterExporters (exporterVariable : String) (requested : List Export
     match protocol with
     | .httpJson => requested
     | .httpProtobuf => requested
+    | .grpc => requested
     | .unsupported _ => requested.filter (fun e => e != .otlp)
   if afterProtocol.any (fun e => e == .otlp) && endpoint.isNone then
     (afterProtocol.filter (fun e => e != .otlp), [missingOtlpEndpointWarning exporterVariable])
@@ -570,28 +598,24 @@ def parse (env : List (String × String)) : ParseResult :=
   let (timeoutMetrics, wTimeoutMetrics) :=
     parseNonnegNatVar "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT"
       (get "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT") timeoutGeneric
-  -- 4b. Certificate authority files
-  let certificateGeneric := trimmedNonempty? (get "OTEL_EXPORTER_OTLP_CERTIFICATE")
-  let certificateTraces :=
-    match trimmedNonempty? (get "OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE") with
-    | some path => some path
-    | none => certificateGeneric
-  let certificateLogs :=
-    match trimmedNonempty? (get "OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE") with
-    | some path => some path
-    | none => certificateGeneric
-  let certificateMetrics :=
-    match trimmedNonempty? (get "OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE") with
-    | some path => some path
-    | none => certificateGeneric
+  -- 4b. Certificate authority, client credentials, and TLS server name
+  let (certificateTraces, clientCertificateTraces, clientKeyTraces, serverNameTraces) :=
+    parseTlsFields get "TRACES_"
+  let (certificateLogs, clientCertificateLogs, clientKeyLogs, serverNameLogs) :=
+    parseTlsFields get "LOGS_"
+  let (certificateMetrics, clientCertificateMetrics, clientKeyMetrics, serverNameMetrics) :=
+    parseTlsFields get "METRICS_"
   -- 5. Endpoints
   let genericEndpoint := trimmedNonempty? (get "OTEL_EXPORTER_OTLP_ENDPOINT")
   let endpointTraces :=
-    resolveEndpoint (get "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") genericEndpoint "/v1/traces"
+    resolveEndpoint (get "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") genericEndpoint protoTraces
+      "/v1/traces"
   let endpointLogs :=
-    resolveEndpoint (get "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT") genericEndpoint "/v1/logs"
+    resolveEndpoint (get "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT") genericEndpoint protoLogs
+      "/v1/logs"
   let endpointMetrics :=
-    resolveEndpoint (get "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT") genericEndpoint "/v1/metrics"
+    resolveEndpoint (get "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT") genericEndpoint protoMetrics
+      "/v1/metrics"
   -- 6. Exporters
   let (expTraces0, wExpTraces0) :=
     parseExportersVar "OTEL_TRACES_EXPORTER" (get "OTEL_TRACES_EXPORTER") endpointTraces
@@ -654,6 +678,9 @@ def parse (env : List (String × String)) : ParseResult :=
       headers := headersTraces
       timeoutMs := timeoutTraces
       certificate := certificateTraces
+      clientCertificate := clientCertificateTraces
+      clientKey := clientKeyTraces
+      serverName := serverNameTraces
       enabled := !sdkDisabled && !expTraces.isEmpty }
   let logs : SignalConfig :=
     { exporters := expLogs
@@ -662,6 +689,9 @@ def parse (env : List (String × String)) : ParseResult :=
       headers := headersLogs
       timeoutMs := timeoutLogs
       certificate := certificateLogs
+      clientCertificate := clientCertificateLogs
+      clientKey := clientKeyLogs
+      serverName := serverNameLogs
       enabled := !sdkDisabled && !expLogs.isEmpty }
   let metrics : SignalConfig :=
     { exporters := expMetrics
@@ -670,6 +700,9 @@ def parse (env : List (String × String)) : ParseResult :=
       headers := headersMetrics
       timeoutMs := timeoutMetrics
       certificate := certificateMetrics
+      clientCertificate := clientCertificateMetrics
+      clientKey := clientKeyMetrics
+      serverName := serverNameMetrics
       enabled := !sdkDisabled && !expMetrics.isEmpty }
   let batch : BatchConfig :=
     { maxQueueSize := maxQueueSize
@@ -732,6 +765,18 @@ def fromEnvironment : IO ParseResult := do
     , "OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE"
     , "OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE"
     , "OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE"
+    , "OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE"
+    , "OTEL_EXPORTER_OTLP_TRACES_CLIENT_CERTIFICATE"
+    , "OTEL_EXPORTER_OTLP_LOGS_CLIENT_CERTIFICATE"
+    , "OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE"
+    , "OTEL_EXPORTER_OTLP_CLIENT_KEY"
+    , "OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY"
+    , "OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY"
+    , "OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY"
+    , "OTEL_EXPORTER_OTLP_TLS_SERVER_NAME"
+    , "OTEL_EXPORTER_OTLP_TRACES_TLS_SERVER_NAME"
+    , "OTEL_EXPORTER_OTLP_LOGS_TLS_SERVER_NAME"
+    , "OTEL_EXPORTER_OTLP_METRICS_TLS_SERVER_NAME"
     , "OTEL_TRACES_EXPORTER"
     , "OTEL_LOGS_EXPORTER"
     , "OTEL_METRICS_EXPORTER"

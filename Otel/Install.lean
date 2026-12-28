@@ -48,10 +48,10 @@ remove a newer installation; calling `Otel.Global.clearTelemetry` resets the slo
 queue, shuts down each active queue in canonical order, then clears the global slot if its
 generation still matches; repeated shutdown is idempotent.
 
-`Options.transport` defaults to `Otel.Export.Transport.defaultTransport`, the released
-`sc-http-lean` v0.34.2 `transport-std` adapter for OTLP/HTTP export (plain HTTP or verified-TLS
-HTTPS, per-signal exchange deadlines, optional CA file from the signal's `certificate`), and
-remains the injectable HTTP transport seam for every OTLP/HTTP exporter installation.
+`Options.transport` defaults to `Otel.Export.Transport.defaultTransport`, the repository's pinned
+`sc-http-lean` `transport-std` adapter for OTLP/HTTP export (plain HTTP or verified-TLS HTTPS,
+per-signal exchange deadlines, optional CA file from the signal's `certificate`), and remains the
+injectable HTTP transport seam for every OTLP/HTTP exporter and log-sink installation.
 -/
 
 
@@ -143,7 +143,7 @@ private def buildExporterEntries {α : Type} (signal : Signal) (config : Config)
         match signalConfig.protocol with
         | .unsupported name =>
             warnings := warnings ++ [.unsupportedProtocol signal name]
-        | .httpJson | .httpProtobuf =>
+        | .httpJson | .httpProtobuf | .grpc =>
             let effective := setSignalEnabled config signal true
             match otlp effective with
             | .ok exporter => built := built ++ [(kind, exporter)]
@@ -308,7 +308,7 @@ private def buildProgrammaticLogSink (config : Config) (options : Options)
         match signal.protocol with
         | .unsupported protocol =>
             pure (none, [.unsupportedProtocol .logs protocol])
-        | .httpJson | .httpProtobuf =>
+        | .httpJson | .httpProtobuf | .grpc =>
             let sinkConfig :=
               { config with
                 console := { config.console with format := format }
