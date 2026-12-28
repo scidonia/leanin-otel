@@ -65,47 +65,77 @@ gate `nix develop -c lake build && nix develop -c lake test`.
       "id": "API",
       "name": "emission API package and handles",
       "owner": "A1",
-      "surface": ["packages/api/"]
+      "surface": [
+        "packages/api/"
+      ]
     },
     {
       "id": "GLOBAL",
       "name": "late-bound global telemetry slot and dynamic handles",
       "owner": "A2",
-      "surface": ["packages/api/Otel/Global.lean", "packages/api/Otel/Telemetry.lean"]
+      "surface": [
+        "packages/api/Otel/Global.lean",
+        "packages/api/Otel/Telemetry.lean"
+      ]
     },
     {
       "id": "LOG_SINK",
       "name": "log record sink contract",
       "owner": "L1",
-      "surface": ["packages/api/Otel/Sink.lean", "Otel/Log/"]
+      "surface": [
+        "packages/api/Otel/Sink.lean",
+        "Otel/Log/"
+      ]
     },
     {
       "id": "PROTOBUF",
       "name": "OTLP protobuf encoder",
       "owner": "P1",
-      "surface": ["Otel/Otlp/Protobuf.lean"]
+      "surface": [
+        "Otel/Otlp/Protobuf.lean"
+      ]
     },
     {
       "id": "OBSERVER",
       "name": "protocol adapter observer contract",
       "owner": "T1",
-      "surface": ["packages/api/Otel/Observer.lean"]
+      "surface": [
+        "packages/api/Otel/Observer.lean"
+      ]
     },
     {
       "id": "GRPC_PKG",
       "name": "optional gRPC package scaffold and pin",
       "owner": "U1",
-      "surface": ["packages/grpc/"]
+      "surface": [
+        "packages/grpc/"
+      ]
     }
   ],
-  "settlements": [],
+  "settlements": [
+    {
+      "interface": "API",
+      "commit": "1302091330a88926f8bda4f9fca7d34b0f8ead45"
+    }
+  ],
   "items": [
     {
       "id": "A1",
       "title": "Extract the dependency-light emission API package",
       "outcome": "The repository has a packages/api Lake package exposing the emission API, value and trace types, span/log/metric handles with inert defaults, W3C helpers and LeanIn ambient context, with no exporter, Otel.Install, sc-http-lean or leanin-grpc dependency; the root leanin-otel package keeps SDK providers, queues, exporters and installation and depends on the API package; existing public imports and test suites build and pass, and sc-http-lean can depend on the API package alone.",
       "dependsOn": [],
-      "ownedPaths": ["packages/api/", "Otel/", "Otel.lean", "lakefile.lean", "lake-manifest.json", "flake.nix", "flake.lock", "test/", "AGENTS.md", "README.md"],
+      "ownedPaths": [
+        "packages/api/",
+        "Otel/",
+        "Otel.lean",
+        "lakefile.lean",
+        "lake-manifest.json",
+        "flake.nix",
+        "flake.lock",
+        "test/",
+        "AGENTS.md",
+        "README.md"
+      ],
       "profile": "Assurance",
       "workflow": "build-first",
       "evidence": [
@@ -120,9 +150,25 @@ gate `nix develop -c lake build && nix develop -c lake test`.
       "id": "A2",
       "title": "Add late-bound telemetry installation and dynamic handles",
       "outcome": "The API package exposes an optional process-global telemetry slot and dynamic provider handles so code can emit before installation and after an explicit install; explicit handles override the global slot; metrics instruments either resolve the current provider at record time or follow the documented creation-before-install contract; disabled instrumentation performs no formatting, allocation, timestamp read or enqueue; explicit installation callers keep their existing behavior.",
-      "dependsOn": ["A1"],
-      "consumes": ["API"],
-      "ownedPaths": ["packages/api/Otel/Global.lean", "packages/api/Otel/Telemetry.lean", "packages/api/Otel/Tracer.lean", "packages/api/Otel/Log.lean", "packages/api/Otel/Metrics.lean", "packages/api/Otel.lean", "Otel/Install.lean", "test/OtelTest/Global.lean", "test/OtelTest/Install.lean", "test/OtelTest.lean", "README.md"],
+      "dependsOn": [
+        "A1"
+      ],
+      "consumes": [
+        "API"
+      ],
+      "ownedPaths": [
+        "packages/api/Otel/Global.lean",
+        "packages/api/Otel/Telemetry.lean",
+        "packages/api/Otel/Tracer.lean",
+        "packages/api/Otel/Log.lean",
+        "packages/api/Otel/Metrics.lean",
+        "packages/api/Otel.lean",
+        "Otel/Install.lean",
+        "test/OtelTest/Global.lean",
+        "test/OtelTest/Install.lean",
+        "test/OtelTest.lean",
+        "README.md"
+      ],
       "profile": "Standard",
       "workflow": "build-first",
       "evidence": [
@@ -138,9 +184,29 @@ gate `nix develop -c lake build && nix develop -c lake test`.
       "id": "L1",
       "title": "Support multiple log sinks with per-sink filtering and delivery modes",
       "outcome": "A structured log event feeds multiple sinks with per-sink minimum severity, format, delivery mode (bounded async queue or direct/sync write), independent failure handling and drop/export statistics; stdout, stderr, rotating file and OTLP are built-in sinks; standard OTEL_LOGS_EXPORTER selection still works while extra sinks and per-sink policy are configured programmatically; disabled or below-threshold entries perform no formatting, clock read or enqueue; flush/shutdown and a synchronous/fatal path work; OTel fields remain lossless for the OTLP sink.",
-      "dependsOn": ["A1", "A2"],
-      "consumes": ["API", "GLOBAL"],
-      "ownedPaths": ["packages/api/Otel/Log.lean", "packages/api/Otel/Sink.lean", "Otel/Log/", "Otel/Config.lean", "Otel/Install.lean", "Otel/Export/Console.lean", "Otel/Export/File.lean", "test/OtelTest/Log.lean", "test/OtelTest/Console.lean", "test/OtelTest/File.lean", "test/OtelTest/Install.lean", "test/OtelTest.lean", "README.md"],
+      "dependsOn": [
+        "A1",
+        "A2"
+      ],
+      "consumes": [
+        "API",
+        "GLOBAL"
+      ],
+      "ownedPaths": [
+        "packages/api/Otel/Log.lean",
+        "packages/api/Otel/Sink.lean",
+        "Otel/Log/",
+        "Otel/Config.lean",
+        "Otel/Install.lean",
+        "Otel/Export/Console.lean",
+        "Otel/Export/File.lean",
+        "test/OtelTest/Log.lean",
+        "test/OtelTest/Console.lean",
+        "test/OtelTest/File.lean",
+        "test/OtelTest/Install.lean",
+        "test/OtelTest.lean",
+        "README.md"
+      ],
       "profile": "Standard",
       "workflow": "build-first",
       "evidence": [
@@ -156,9 +222,16 @@ gate `nix develop -c lake build && nix develop -c lake test`.
       "id": "J1",
       "title": "Add the optional journald log sink",
       "outcome": "An optional Linux package implements the journald log sink using the native journald protocol (with correct newline and binary-safe field encoding), maps OTel severity to PRIORITY, service/scope to SYSLOG_IDENTIFIER, body to MESSAGE, span context to TRACE_ID/SPAN_ID and structured attributes in a documented form, reports missing-socket or field failures without failing callers or other sinks, and leaves non-Linux builds untouched.",
-      "dependsOn": ["L1"],
-      "consumes": ["API", "LOG_SINK"],
-      "ownedPaths": ["packages/journald/"],
+      "dependsOn": [
+        "L1"
+      ],
+      "consumes": [
+        "API",
+        "LOG_SINK"
+      ],
+      "ownedPaths": [
+        "packages/journald/"
+      ],
       "profile": "Standard",
       "workflow": "build-first",
       "evidence": [
@@ -174,9 +247,24 @@ gate `nix develop -c lake build && nix develop -c lake test`.
       "id": "P1",
       "title": "Add OTLP protobuf encoding and OTLP/HTTP protobuf support",
       "outcome": "OTLP ExportTraceServiceRequest, ExportLogsServiceRequest and ExportMetricsServiceRequest are encoded in proto3 wire format for the existing trace/log/metric models, and OTLP/HTTP supports application/x-protobuf for all three signals alongside the unchanged JSON path; configuration accepts http/protobuf and the encoder has no gRPC or TLS dependency.",
-      "dependsOn": ["A1"],
-      "consumes": ["API"],
-      "ownedPaths": ["Otel/Otlp.lean", "Otel/Otlp/", "Otel/Config.lean", "Otel/Export/OtlpHttp.lean", "Otel/Install.lean", "test/OtelTest/Otlp.lean", "test/OtelTest/OtlpHttp.lean", "test/OtelTest/Config.lean", "test/OtelTest.lean", "README.md"],
+      "dependsOn": [
+        "A1"
+      ],
+      "consumes": [
+        "API"
+      ],
+      "ownedPaths": [
+        "Otel/Otlp.lean",
+        "Otel/Otlp/",
+        "Otel/Config.lean",
+        "Otel/Export/OtlpHttp.lean",
+        "Otel/Install.lean",
+        "test/OtelTest/Otlp.lean",
+        "test/OtelTest/OtlpHttp.lean",
+        "test/OtelTest/Config.lean",
+        "test/OtelTest.lean",
+        "README.md"
+      ],
       "profile": "Standard",
       "workflow": "build-first",
       "evidence": [
@@ -192,9 +280,31 @@ gate `nix develop -c lake build && nix develop -c lake test`.
       "id": "H1",
       "title": "Replace the custom HTTP transport with a sc-http-lean adapter",
       "outcome": "The hand-written HTTP/1.1 client in Otel.Export.Transport is removed and OTLP/HTTP uses a sc-http-lean-backed adapter for plain HTTP and TLS (including hostname and timeout handling) while preserving the injectable Transport seam and structured ExportError reporting; the dependency direction keeps the API package free of sc-http-lean and the root package depends on a released sc-http-lean pin compatible with LeanIn v0.35.0; loopback HTTP and TLS tests pass.",
-      "dependsOn": ["A1", "P1"],
-      "consumes": ["API", "PROTOBUF"],
-      "ownedPaths": ["Otel/Export/Transport.lean", "Otel/Export/Http.lean", "Otel/Export/Http/", "Otel/Export/OtlpHttp.lean", "Otel/Config.lean", "Otel/Install.lean", "lakefile.lean", "lake-manifest.json", "flake.nix", "flake.lock", "test/OtelTest/OtlpHttp.lean", "test/OtelTest/Collector.lean", "test/OtelTest/E2E.lean", "test/OtelTest.lean", "README.md"],
+      "dependsOn": [
+        "A1",
+        "P1"
+      ],
+      "consumes": [
+        "API",
+        "PROTOBUF"
+      ],
+      "ownedPaths": [
+        "Otel/Export/Transport.lean",
+        "Otel/Export/Http.lean",
+        "Otel/Export/Http/",
+        "Otel/Export/OtlpHttp.lean",
+        "Otel/Config.lean",
+        "Otel/Install.lean",
+        "lakefile.lean",
+        "lake-manifest.json",
+        "flake.nix",
+        "flake.lock",
+        "test/OtelTest/OtlpHttp.lean",
+        "test/OtelTest/Collector.lean",
+        "test/OtelTest/E2E.lean",
+        "test/OtelTest.lean",
+        "README.md"
+      ],
       "profile": "Assurance",
       "workflow": "build-first",
       "evidence": [
@@ -210,9 +320,21 @@ gate `nix develop -c lake build && nix develop -c lake test`.
       "id": "T1",
       "title": "Define the protocol-adapter telemetry contract and zero-impact build contract",
       "outcome": "The API package exposes an inert-default observer/telemetry handle contract for protocol adapters with client/server span lifecycle events, structured metric updates, log emission, enabled/sampled gating and W3C propagation helpers; a conformance harness verifies client/server span behavior, route-template requirements, error/slow logging and no work when disabled; documentation records that sc-http-lean adapter wiring lives in that repository and waits on LeanIn Pinned.local/withLocal, and defines a strict zero-impact no-telemetry build target.",
-      "dependsOn": ["A1", "A2"],
-      "consumes": ["API", "GLOBAL"],
-      "ownedPaths": ["packages/api/Otel/Observer.lean", "packages/api/Otel.lean", "test/OtelTest/Observer.lean", "test/OtelTest.lean", "README.md"],
+      "dependsOn": [
+        "A1",
+        "A2"
+      ],
+      "consumes": [
+        "API",
+        "GLOBAL"
+      ],
+      "ownedPaths": [
+        "packages/api/Otel/Observer.lean",
+        "packages/api/Otel.lean",
+        "test/OtelTest/Observer.lean",
+        "test/OtelTest.lean",
+        "README.md"
+      ],
       "profile": "Standard",
       "workflow": "build-first",
       "evidence": [
@@ -228,9 +350,17 @@ gate `nix develop -c lake build && nix develop -c lake test`.
       "id": "U1",
       "title": "Add the optional gRPC package scaffold pinned to a released leanin-grpc tag",
       "outcome": "A published leanin-grpc release exists with LeanIn v0.35.0 and sc-http-lean v0.34.2 alignment and an explicit cleartext h2c GrpcLeanin channel (HTTP/2 prior knowledge); packages/grpc is scaffolded as an optional Lake package pinned to that release, records the exact release tag and pins, and runs a loopback cleartext h2c smoke call through GrpcLeanin.unary including a zero-byte response; no core leanin-otel package depends on gRPC or its native libraries.",
-      "dependsOn": ["A1"],
-      "consumes": ["API"],
-      "ownedPaths": ["packages/grpc/", "flake.nix", "flake.lock"],
+      "dependsOn": [
+        "A1"
+      ],
+      "consumes": [
+        "API"
+      ],
+      "ownedPaths": [
+        "packages/grpc/",
+        "flake.nix",
+        "flake.lock"
+      ],
       "profile": "Standard",
       "workflow": "build-first",
       "evidence": [
@@ -246,9 +376,19 @@ gate `nix develop -c lake build && nix develop -c lake test`.
       "id": "G1",
       "title": "Add the optional OTLP/gRPC exporter",
       "outcome": "The optional packages/grpc package provides OTLP/gRPC exporters for traces, logs and metrics over GrpcLeanin.unary using the protobuf encoders, supports OTLP/gRPC configuration (protocol=grpc, port 4317, cleartext h2c and TLS), reuses one channel, maps non-OK statuses/deadlines/cancellation/empty responses to the export contract, and passes loopback gRPC peer and real collector smoke checks without changing the core package",
-      "dependsOn": ["A1", "P1", "U1"],
-      "consumes": ["API", "PROTOBUF", "GRPC_PKG"],
-      "ownedPaths": ["packages/grpc/"],
+      "dependsOn": [
+        "A1",
+        "P1",
+        "U1"
+      ],
+      "consumes": [
+        "API",
+        "PROTOBUF",
+        "GRPC_PKG"
+      ],
+      "ownedPaths": [
+        "packages/grpc/"
+      ],
       "profile": "Standard",
       "workflow": "build-first",
       "evidence": [
