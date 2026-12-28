@@ -46,10 +46,10 @@ protocol-adapter telemetry contract. The 0.1 delivery remains in git history.
 - **Adapter hooks are a contract, not local route workarounds.** This repository publishes the
   API-side protocol observer/telemetry handle contract and conformance harness for
   `sc-http-lean`. Actual instrumentation of `transport-leanin` and `http-server-leanin` lives in
-  the `sc-http-lean` repository and follows typed `Task.Local.traceContext`. LeanIn
-  `Pinned.local`/`withLocal` (`scidonia/leanin#334`) is not released yet and is not required by
-  the API package; the `sc-http-lean` server adapter waits on it upstream rather than adding an
-  incompatible per-route context accessor.
+  the `sc-http-lean` repository and follows typed `Task.Local.traceContext`. LeanIn v0.36.0 now
+  provides `Pinned.local`/`withLocal` (`scidonia/leanin#334`); this roadmap pins LeanIn v0.35.0
+  and does not require or consume them, while the separate `sc-http-lean` server adapter work
+  can pin v0.36.0 rather than adding an incompatible per-route context accessor.
 - **Wait on released prerequisites.** An item that needs an unreleased upstream feature has its
   own prerequisite boundary in this roadmap. `U1` waits for a published `leanin-grpc` release
   that includes LeanIn v0.35.0 / `sc-http-lean` v0.34.2 alignment and explicit cleartext h2c, and
