@@ -19,7 +19,8 @@ protocol-adapter telemetry contract. The 0.1 delivery remains in git history.
   `Otel.Otlp.Protobuf` (amendment revision 3). A2 shares `test/OtelTest/Collector.lean` and
   `test/OtelTest/E2E.lean` with its existing `test/OtelTest/Install.lean` ownership to qualify
   the caller references made ambiguous by the new API `Otel.Telemetry` export (amendments
-  revisions 4 and 5).
+  revisions 4 and 5). U1 shares `README.md` to update the package count, dev-shell tool list
+  and pin-file inventory for the third `packages/grpc` package (amendment revision 6).
 - **Late binding without abandoning explicit handles.** The API package provides inert defaults
   and an explicit optional global/current telemetry slot that `Otel.Install` can populate at
   startup. Explicit handles remain the deterministic path for tests and embedding and override
@@ -221,6 +222,30 @@ gate `nix develop -c lake build && nix develop -c lake test`.
             "test/OtelTest/Collector.lean",
             "test/OtelTest/E2E.lean",
             "test/OtelTest.lean",
+            "README.md"
+          ],
+          "basis": "shared-surface"
+        }
+      ]
+    },
+    {
+      "revision": 6,
+      "source": "#proposal",
+      "reason": "U1 introduces the third Lake package and adds gRPC/OpenSSL build inputs; its wiki stage must update the stale package-count, tool-list and pin-file statements in README.md",
+      "changes": [
+        {
+          "item": "U1",
+          "field": "ownedPaths",
+          "kind": "ownership",
+          "from": [
+            "packages/grpc",
+            "flake.nix",
+            "flake.lock"
+          ],
+          "to": [
+            "packages/grpc",
+            "flake.nix",
+            "flake.lock",
             "README.md"
           ],
           "basis": "shared-surface"
@@ -535,9 +560,10 @@ gate `nix develop -c lake build && nix develop -c lake test`.
         "API"
       ],
       "ownedPaths": [
-        "packages/grpc/",
+        "packages/grpc",
         "flake.nix",
-        "flake.lock"
+        "flake.lock",
+        "README.md"
       ],
       "profile": "Standard",
       "workflow": "build-first",
