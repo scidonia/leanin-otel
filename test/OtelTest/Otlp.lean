@@ -503,6 +503,285 @@ private def checkLogEncoding (h : Harness) : IO Unit := do
     ])
     (some [("one", [("s1", ["a", "c"]), ("s2", ["d"])]), ("two", [("s2", ["b"])])])
 
+private def nested? (j : Lean.Json) (path : List String) : Option Lean.Json :=
+  match path with
+  | [] => some j
+  | k :: rest => (jObj? j k).bind (fun v => nested? v rest)
+
+private def arrStr? (j : Lean.Json) : Option (List String) :=
+  (jArr? j).bind (fun xs => xs.mapM jStr?)
+
+private def firstMetric? (m : Otel.MetricData) : Option Lean.Json := do
+  let j ← parseObj? (Otel.Otlp.encodeMetrics [m])
+  let resMetrics ← jObj? j "resourceMetrics" >>= jArr?
+  let resMetric ← resMetrics[0]?
+  let scopeMetrics ← jObj? resMetric "scopeMetrics" >>= jArr?
+  let scopeMetric ← scopeMetrics[0]?
+  let metrics ← jObj? scopeMetric "metrics" >>= jArr?
+  metrics[0]?
+
+private def metricPoint? (m : Otel.MetricData) (kind : String) (idx : Nat) : Option Lean.Json :=
+  (firstMetric? m).bind (fun j =>
+    ((nested? j [kind, "dataPoints"]).bind jArr?).bind (fun ps => ps[idx]?))
+
+private def firstResourceMetricOf? (m : Otel.MetricData) : Option Lean.Json := do
+  let j ← parseObj? (Otel.Otlp.encodeMetrics [m])
+  let rs ← jObj? j "resourceMetrics" >>= jArr?
+  rs[0]?
+
+private def firstScopeMetricOf? (m : Otel.MetricData) : Option Lean.Json := do
+  let r ← firstResourceMetricOf? m
+  let scs ← jObj? r "scopeMetrics" >>= jArr?
+  scs[0]?
+
+private def metricGroupingSummary? (metrics : List Otel.MetricData) :
+    Option (List (String × List (String × List String))) := do
+  let j ← parseObj? (Otel.Otlp.encodeMetrics metrics)
+  let resMetrics ← jObj? j "resourceMetrics" >>= jArr?
+  resMetrics.mapM fun rs => do
+    let attrs ← ((jObj? rs "resource").bind (fun r => jObj? r "attributes")) >>= jArr?
+    let firstAttr ← attrs[0]?
+    let resName ← (jObj? firstAttr "value").bind (fun v => (jObj? v "stringValue").bind jStr?)
+    let scopeMetrics ← jObj? rs "scopeMetrics" >>= jArr?
+    let scopes ← scopeMetrics.mapM fun sc => do
+      let scName ← ((jObj? sc "scope").bind (fun s => jObj? s "name")) >>= jStr?
+      let metricList ← jObj? sc "metrics" >>= jArr?
+      let names ← metricList.mapM fun m => jObj? m "name" >>= jStr?
+      pure (scName, names)
+    pure (resName, scopes)
+
+private def checkMetricEncoding (h : Harness) : IO Unit := do
+  checkEq h "metric empty input" (Otel.Otlp.encodeMetrics []) "{\"resourceMetrics\":[]}"
+  let sumData : Otel.MetricData := .sum {
+    name := "requests"
+    points := [
+      { timeUnixNano := 1700000003000000000
+        startUnixNano := 1700000002000000000
+        value := .int 42
+        attributes := [("route", Otel.Value.string "/checkout")] },
+      { timeUnixNano := 1700000003000000001
+        value := .double 1.5
+        attributes := [] }
+    ]
+    description := "request count"
+    unit := "1"
+    temporality := .delta
+    monotonic := false
+    resource := { attributes := [("service.name", Otel.Value.string "checkout")] }
+    scope := { name := "demo.meter", version := "1.2.3",
+               attributes := [("lib", Otel.Value.string "otel")] } }
+  checkEq h "metric sum golden"
+    (Otel.Otlp.encodeMetrics [sumData])
+    "{\"resourceMetrics\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"checkout\"}}]},\"scopeMetrics\":[{\"scope\":{\"name\":\"demo.meter\",\"version\":\"1.2.3\",\"attributes\":[{\"key\":\"lib\",\"value\":{\"stringValue\":\"otel\"}}]},\"metrics\":[{\"name\":\"requests\",\"description\":\"request count\",\"unit\":\"1\",\"sum\":{\"dataPoints\":[{\"attributes\":[{\"key\":\"route\",\"value\":{\"stringValue\":\"/checkout\"}}],\"startTimeUnixNano\":\"1700000002000000000\",\"timeUnixNano\":\"1700000003000000000\",\"asInt\":\"42\"},{\"attributes\":[],\"startTimeUnixNano\":\"0\",\"timeUnixNano\":\"1700000003000000001\",\"asDouble\":1.500000}],\"aggregationTemporality\":\"AGGREGATION_TEMPORALITY_DELTA\",\"isMonotonic\":false}}]}]}]}"
+  let sumMetric := firstMetric? sumData
+  checkEq h "metric sum name"
+    (sumMetric.bind (fun m => nestedStr? m ["name"])) (some "requests")
+  checkEq h "metric sum description"
+    (sumMetric.bind (fun m => nestedStr? m ["description"])) (some "request count")
+  checkEq h "metric sum unit"
+    (sumMetric.bind (fun m => nestedStr? m ["unit"])) (some "1")
+  checkEq h "metric sum data present"
+    ((sumMetric.bind (fun m => jObj? m "sum")).isSome) true
+  checkEq h "metric sum temporality delta"
+    (sumMetric.bind (fun m => nestedStr? m ["sum", "aggregationTemporality"]))
+    (some "AGGREGATION_TEMPORALITY_DELTA")
+  checkEq h "metric sum monotonic false"
+    ((sumMetric.bind (fun m => (nested? m ["sum", "isMonotonic"]).bind jBool?)))
+    (some false)
+  let sumP0 := metricPoint? sumData "sum" 0
+  let sumP1 := metricPoint? sumData "sum" 1
+  checkEq h "metric sum point int asInt"
+    (sumP0.bind (fun p => nestedStr? p ["asInt"])) (some "42")
+  checkEq h "metric sum point int start timestamp"
+    (sumP0.bind (fun p => nestedStr? p ["startTimeUnixNano"]))
+    (some "1700000002000000000")
+  checkEq h "metric sum point int time timestamp"
+    (sumP0.bind (fun p => nestedStr? p ["timeUnixNano"]))
+    (some "1700000003000000000")
+  checkEq h "metric sum point int attribute"
+    ((sumP0.bind (fun p => attrValue? p "route")).bind
+      (fun v => (jObj? v "stringValue").bind jStr?))
+    (some "/checkout")
+  checkEq h "metric sum point double asDouble present"
+    ((sumP1.bind (fun p => jObj? p "asDouble")).isSome) true
+  checkEq h "metric sum point double no asInt"
+    ((sumP1.bind (fun p => jObj? p "asInt")).isNone) true
+  checkEq h "metric sum point empty attributes"
+    ((sumP1.bind (fun p => (jObj? p "attributes").bind jArr?)).map List.length)
+    (some 0)
+  let cumSum : Otel.MetricData := .sum {
+    name := "cum"
+    points := []
+    temporality := .cumulative
+    monotonic := true }
+  checkEq h "metric cumulative sum golden"
+    (Otel.Otlp.encodeMetrics [cumSum])
+    "{\"resourceMetrics\":[{\"resource\":{\"attributes\":[]},\"scopeMetrics\":[{\"scope\":{\"name\":\"\",\"version\":\"\",\"attributes\":[]},\"metrics\":[{\"name\":\"cum\",\"description\":\"\",\"unit\":\"\",\"sum\":{\"dataPoints\":[],\"aggregationTemporality\":\"AGGREGATION_TEMPORALITY_CUMULATIVE\",\"isMonotonic\":true}}]}]}]}"
+  checkEq h "metric cumulative sum temporality"
+    ((firstMetric? cumSum).bind (fun m => nestedStr? m ["sum", "aggregationTemporality"]))
+    (some "AGGREGATION_TEMPORALITY_CUMULATIVE")
+  checkEq h "metric cumulative sum monotonic true"
+    ((firstMetric? cumSum).bind (fun m => (nested? m ["sum", "isMonotonic"]).bind jBool?))
+    (some true)
+  let gaugeData : Otel.MetricData := .gauge {
+    name := "temperature"
+    points := [
+      { timeUnixNano := 1700000004000000000
+        value := .double (1.0 / 0.0)
+        attributes := [] },
+      { timeUnixNano := 1700000004000000001
+        value := .double (0.0 / 0.0)
+        attributes := [] }
+    ]
+    description := ""
+    unit := "Cel" }
+  checkEq h "metric gauge golden"
+    (Otel.Otlp.encodeMetrics [gaugeData])
+    "{\"resourceMetrics\":[{\"resource\":{\"attributes\":[]},\"scopeMetrics\":[{\"scope\":{\"name\":\"\",\"version\":\"\",\"attributes\":[]},\"metrics\":[{\"name\":\"temperature\",\"description\":\"\",\"unit\":\"Cel\",\"gauge\":{\"dataPoints\":[{\"attributes\":[],\"startTimeUnixNano\":\"0\",\"timeUnixNano\":\"1700000004000000000\",\"asDouble\":\"Infinity\"},{\"attributes\":[],\"startTimeUnixNano\":\"0\",\"timeUnixNano\":\"1700000004000000001\",\"asDouble\":\"NaN\"}]}}]}]}]}"
+  let gaugeMetric := firstMetric? gaugeData
+  checkEq h "metric gauge data present"
+    ((gaugeMetric.bind (fun m => jObj? m "gauge")).isSome) true
+  checkEq h "metric gauge unit"
+    (gaugeMetric.bind (fun m => nestedStr? m ["unit"])) (some "Cel")
+  checkEq h "metric gauge dataPoints length"
+    (((gaugeMetric.bind (fun m => nested? m ["gauge", "dataPoints"])).bind jArr?).map List.length)
+    (some 2)
+  let gaugeP0 := metricPoint? gaugeData "gauge" 0
+  let gaugeP1 := metricPoint? gaugeData "gauge" 1
+  checkEq h "metric gauge point infinity asDouble"
+    (gaugeP0.bind (fun p => nestedStr? p ["asDouble"])) (some "Infinity")
+  checkEq h "metric gauge point NaN asDouble"
+    (gaugeP1.bind (fun p => nestedStr? p ["asDouble"])) (some "NaN")
+  checkEq h "metric gauge point time timestamp"
+    (gaugeP0.bind (fun p => nestedStr? p ["timeUnixNano"])) (some "1700000004000000000")
+  checkEq h "metric gauge point attributes empty"
+    ((gaugeP0.bind (fun p => (jObj? p "attributes").bind jArr?)).map List.length) (some 0)
+  let histData : Otel.MetricData := .histogram {
+    name := "latency"
+    points := [
+      { timeUnixNano := 1700000005000000000
+        startUnixNano := 1700000004000000000
+        count := 7
+        explicitBounds := [1.0, 5.0, 10.0]
+        bucketCounts := [2, 3, 1, 1]
+        sum := some 12.5
+        min := some 0.5
+        max := some 9.0
+        attributes := [("kind", Otel.Value.string "fast")] },
+      { timeUnixNano := 1700000005000000001
+        count := 0
+        explicitBounds := [1.0]
+        bucketCounts := [0, 0] }
+    ]
+    description := "req latency"
+    unit := "ms"
+    temporality := .cumulative
+    resource := {}
+    scope := { name := "demo.hist" } }
+  checkEq h "metric histogram golden"
+    (Otel.Otlp.encodeMetrics [histData])
+    "{\"resourceMetrics\":[{\"resource\":{\"attributes\":[]},\"scopeMetrics\":[{\"scope\":{\"name\":\"demo.hist\",\"version\":\"\",\"attributes\":[]},\"metrics\":[{\"name\":\"latency\",\"description\":\"req latency\",\"unit\":\"ms\",\"histogram\":{\"dataPoints\":[{\"attributes\":[{\"key\":\"kind\",\"value\":{\"stringValue\":\"fast\"}}],\"startTimeUnixNano\":\"1700000004000000000\",\"timeUnixNano\":\"1700000005000000000\",\"count\":\"7\",\"sum\":12.500000,\"bucketCounts\":[\"2\",\"3\",\"1\",\"1\"],\"explicitBounds\":[1.000000,5.000000,10.000000],\"min\":0.500000,\"max\":9.000000},{\"attributes\":[],\"startTimeUnixNano\":\"0\",\"timeUnixNano\":\"1700000005000000001\",\"count\":\"0\",\"bucketCounts\":[\"0\",\"0\"],\"explicitBounds\":[1.000000]}],\"aggregationTemporality\":\"AGGREGATION_TEMPORALITY_CUMULATIVE\"}}]}]}]}"
+  let histMetric := firstMetric? histData
+  checkEq h "metric histogram data present"
+    ((histMetric.bind (fun m => jObj? m "histogram")).isSome) true
+  checkEq h "metric histogram name"
+    (histMetric.bind (fun m => nestedStr? m ["name"])) (some "latency")
+  checkEq h "metric histogram description"
+    (histMetric.bind (fun m => nestedStr? m ["description"])) (some "req latency")
+  checkEq h "metric histogram unit"
+    (histMetric.bind (fun m => nestedStr? m ["unit"])) (some "ms")
+  checkEq h "metric histogram temporality cumulative"
+    (histMetric.bind (fun m => nestedStr? m ["histogram", "aggregationTemporality"]))
+    (some "AGGREGATION_TEMPORALITY_CUMULATIVE")
+  let histP0 := metricPoint? histData "histogram" 0
+  let histP1 := metricPoint? histData "histogram" 1
+  checkEq h "metric histogram point count string"
+    (histP0.bind (fun p => nestedStr? p ["count"])) (some "7")
+  checkEq h "metric histogram point start timestamp"
+    (histP0.bind (fun p => nestedStr? p ["startTimeUnixNano"]))
+    (some "1700000004000000000")
+  checkEq h "metric histogram point time timestamp"
+    (histP0.bind (fun p => nestedStr? p ["timeUnixNano"]))
+    (some "1700000005000000000")
+  checkEq h "metric histogram point bucketCounts strings"
+    (histP0.bind (fun p => (nested? p ["bucketCounts"]).bind arrStr?))
+    (some ["2", "3", "1", "1"])
+  checkEq h "metric histogram point explicitBounds length"
+    ((histP0.bind (fun p => (nested? p ["explicitBounds"]).bind jArr?)).map List.length)
+    (some 3)
+  checkEq h "metric histogram point sum present"
+    ((histP0.bind (fun p => jObj? p "sum")).isSome) true
+  checkEq h "metric histogram point min present"
+    ((histP0.bind (fun p => jObj? p "min")).isSome) true
+  checkEq h "metric histogram point max present"
+    ((histP0.bind (fun p => jObj? p "max")).isSome) true
+  checkEq h "metric histogram point attribute"
+    ((histP0.bind (fun p => attrValue? p "kind")).bind
+      (fun v => (jObj? v "stringValue").bind jStr?))
+    (some "fast")
+  checkEq h "metric histogram second point count string"
+    (histP1.bind (fun p => nestedStr? p ["count"])) (some "0")
+  checkEq h "metric histogram second point bucketCounts strings"
+    (histP1.bind (fun p => (nested? p ["bucketCounts"]).bind arrStr?))
+    (some ["0", "0"])
+  checkEq h "metric histogram second point explicitBounds length"
+    ((histP1.bind (fun p => (nested? p ["explicitBounds"]).bind jArr?)).map List.length)
+    (some 1)
+  checkEq h "metric histogram second point sum omitted"
+    ((histP1.bind (fun p => jObj? p "sum")).isNone) true
+  checkEq h "metric histogram second point min omitted"
+    ((histP1.bind (fun p => jObj? p "min")).isNone) true
+  checkEq h "metric histogram second point max omitted"
+    ((histP1.bind (fun p => jObj? p "max")).isNone) true
+  checkEq h "metric histogram second point attributes empty"
+    ((histP1.bind (fun p => (jObj? p "attributes").bind jArr?)).map List.length) (some 0)
+  checkEq h "metric resource envelope attribute"
+    ((firstResourceMetricOf? sumData >>= (fun rs =>
+      (jObj? rs "resource").bind (fun r => (jObj? r "attributes").bind jArr?))) >>=
+        (fun attrs => findAttr? attrs "service.name") >>=
+        (fun v => (jObj? v "stringValue").bind jStr?))
+    (some "checkout")
+  checkEq h "metric scope envelope name"
+    ((firstScopeMetricOf? sumData).bind (fun sc =>
+      (jObj? sc "scope").bind (fun s => (jObj? s "name").bind jStr?)))
+    (some "demo.meter")
+  checkEq h "metric scope envelope version"
+    ((firstScopeMetricOf? sumData).bind (fun sc =>
+      (jObj? sc "scope").bind (fun s => (jObj? s "version").bind jStr?)))
+    (some "1.2.3")
+  checkEq h "metric gauge empty resource attributes"
+    (((firstResourceMetricOf? gaugeData).bind (fun r =>
+      (jObj? r "resource").bind (fun res => (jObj? res "attributes").bind jArr?))).map
+        List.length)
+    (some 0)
+  checkEq h "metric gauge empty scope name"
+    ((firstScopeMetricOf? gaugeData).bind (fun sc =>
+      (jObj? sc "scope").bind (fun s => (jObj? s "name").bind jStr?)))
+    (some "")
+  checkEq h "metric gauge empty scope attributes"
+    (((firstScopeMetricOf? gaugeData).bind (fun sc =>
+      (jObj? sc "scope").bind (fun s => (jObj? s "attributes").bind jArr?))).map
+        List.length)
+    (some 0)
+  let resOne : Otel.Resource := { attributes := [("r", Otel.Value.string "one")] }
+  let resTwo : Otel.Resource := { attributes := [("r", Otel.Value.string "two")] }
+  let scopeS1 : Otel.Scope := { name := "s1" }
+  let scopeS2 : Otel.Scope := { name := "s2" }
+  let sumM (name : String) (res : Otel.Resource) (sc : Otel.Scope) : Otel.MetricData :=
+    .sum { name := name, points := [], resource := res, scope := sc }
+  let gaugeM (name : String) (res : Otel.Resource) (sc : Otel.Scope) : Otel.MetricData :=
+    .gauge { name := name, points := [], resource := res, scope := sc }
+  let histM (name : String) (res : Otel.Resource) (sc : Otel.Scope) : Otel.MetricData :=
+    .histogram { name := name, points := [], resource := res, scope := sc }
+  checkEq h "metric resource and scope grouping order"
+    (metricGroupingSummary? [
+      sumM "sumA" resOne scopeS1,
+      gaugeM "gaugeB" resTwo scopeS2,
+      histM "histD" resOne scopeS2,
+      sumM "sumC" resOne scopeS1
+    ])
+    (some [("one", [("s1", ["sumA", "sumC"]), ("s2", ["histD"])]), ("two", [("s2", ["gaugeB"])])])
+
 /-- JSON wire-shape checks for the public `Otel.Json.render` encoder. -/
 def checkOtlp (h : Harness) : IO Unit := do
   checkEq h "json null" (Otel.Json.render .null) "null"
@@ -544,5 +823,6 @@ def checkOtlp (h : Harness) : IO Unit := do
     "{\"k\":[\"x\",0.500000]}"
   checkTraceEncoding h
   checkLogEncoding h
+  checkMetricEncoding h
 
 end OtelTest

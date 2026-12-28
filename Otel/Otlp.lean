@@ -203,4 +203,91 @@ def encodeLogs (logs : List LogRecord) : String :=
     ])
   Json.render (.object [("resourceLogs", .array resourceLogs)])
 
+private def numberPointJson (p : NumberPoint) : Json :=
+  let valueField :=
+    match p.value with
+    | .int i => ("asInt", .string (toString i))
+    | .double f => ("asDouble", .float f)
+  .object [
+    ("attributes", attributesJson p.attributes),
+    ("startTimeUnixNano", .string (toString p.startUnixNano)),
+    ("timeUnixNano", .string (toString p.timeUnixNano)),
+    valueField
+  ]
+
+private def histogramPointJson (p : HistogramPoint) : Json :=
+  let sumFields :=
+    match p.sum with
+    | some f => [("sum", .float f)]
+    | none => []
+  let minFields :=
+    match p.min with
+    | some f => [("min", .float f)]
+    | none => []
+  let maxFields :=
+    match p.max with
+    | some f => [("max", .float f)]
+    | none => []
+  let fields :=
+    [("attributes", attributesJson p.attributes),
+     ("startTimeUnixNano", .string (toString p.startUnixNano)),
+     ("timeUnixNano", .string (toString p.timeUnixNano)),
+     ("count", .string (toString p.count))] ++
+    sumFields ++
+    [("bucketCounts", .array (p.bucketCounts.map (fun n => .string (toString n)))),
+     ("explicitBounds", .array (p.explicitBounds.map (fun f => .float f)))] ++
+    minFields ++
+    maxFields
+  .object fields
+
+private def metricJson : MetricData → Json
+  | .sum d =>
+    .object [
+      ("name", .string d.name),
+      ("description", .string d.description),
+      ("unit", .string d.unit),
+      ("sum", .object [
+        ("dataPoints", .array (d.points.map numberPointJson)),
+        ("aggregationTemporality", .string (temporalityName d.temporality)),
+        ("isMonotonic", .bool d.monotonic)])]
+  | .gauge d =>
+    .object [
+      ("name", .string d.name),
+      ("description", .string d.description),
+      ("unit", .string d.unit),
+      ("gauge", .object [
+        ("dataPoints", .array (d.points.map numberPointJson))])]
+  | .histogram d =>
+    .object [
+      ("name", .string d.name),
+      ("description", .string d.description),
+      ("unit", .string d.unit),
+      ("histogram", .object [
+        ("dataPoints", .array (d.points.map histogramPointJson)),
+        ("aggregationTemporality", .string (temporalityName d.temporality))])]
+
+private def metricResource : MetricData → Resource
+  | .sum d => d.resource
+  | .gauge d => d.resource
+  | .histogram d => d.resource
+
+private def metricScope : MetricData → Scope
+  | .sum d => d.scope
+  | .gauge d => d.scope
+  | .histogram d => d.scope
+
+/-- Encode metrics as an OTLP/JSON `ExportMetricsServiceRequest`. -/
+def encodeMetrics (metrics : List MetricData) : String :=
+  let groups := groupRecords metrics metricResource metricScope
+  let resourceMetrics := groups.map (fun (r, scopes) =>
+    .object [
+      ("resource", resourceJson r),
+      ("scopeMetrics", .array (scopes.map (fun (sc, items) =>
+        .object [
+          ("scope", scopeJson sc),
+          ("metrics", .array (items.map metricJson))
+        ])))
+    ])
+  Json.render (.object [("resourceMetrics", .array resourceMetrics)])
+
 end Otel.Otlp
