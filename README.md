@@ -1,7 +1,7 @@
 # leanin-otel
 
-This repository contains two Lean 4 Lake packages that provide OpenTelemetry traces, logs and
-metrics for LeanIn programs:
+This repository contains three Lean 4 Lake packages: two provide OpenTelemetry traces, logs and
+metrics for LeanIn programs, and the third is an optional gRPC client package:
 
 - `leanin-otel-api` under `packages/api` provides the dependency-light emission API:
   - an immutable telemetry model (`Otel.Value`, `Otel.Attributes`, `Otel.TraceContext`,
@@ -21,6 +21,10 @@ metrics for LeanIn programs:
   - an installation entry point (`Otel.Install`) that turns configuration and a resource into
     a `Telemetry` bundle;
   - test helpers (`Otel.Testing`).
+- `leanin-otel-grpc` under `packages/grpc` is an optional standalone Lake package for gRPC
+  clients, pinned to the published `leanin-grpc` release; see
+  [packages/grpc/README.md](packages/grpc/README.md). Neither `leanin-otel-api` nor root
+  `leanin-otel` depends on it.
 
 The API package's root module `Otel` publicly imports only API modules (`Otel.Value`,
 `Otel.TraceContext`, `Otel.Clock`, `Otel.Data`, `Otel.Conventions`, `Otel.Span`, `Otel.Tracer`,
@@ -35,14 +39,16 @@ its inherited `leanin-core` path package, with no exporter, installation, `sc-ht
 
 - Lean 4.35.0, pinned in the `lean-toolchain` files.
 - The Nix dev shell in `flake.nix` supplies Lean 4.35.0 (for `x86_64-linux` and
-  `aarch64-linux`) together with `lake`, `git`, `coreutils`, `zstd` and `libuv`. Use the dev
+  `aarch64-linux`) together with `lake`, `git`, `coreutils`, `zstd`, `libuv`, `go`, `bash`, a C
+  compiler (`stdenv.cc`), `openssl` (with headers), `pkg-config` and `python3`. Use the dev
   shell rather than a host `lean`/`lake` installation.
 - The LeanIn dependency is pinned from Git at revision
   `919801f4aae2acb81992d727fce05d5dc84fe33e` (LeanIn v0.35.0) in `lakefile.lean`,
-  `packages/api/lakefile.lean` and `test/lakefile.toml`; the API-only consumer fixture
-  requires only `leanin-otel-api` and inherits the pinned LeanIn package in its manifest.
-  `lake-manifest.json`, `test/lake-manifest.json`, `packages/api/lake-manifest.json`,
-  `test/api-consumer/lake-manifest.json` and `flake.lock` are tracked.
+  `packages/api/lakefile.lean`, `test/lakefile.toml` and `packages/grpc/lakefile.lean`; the
+  API-only consumer fixture requires only `leanin-otel-api` and inherits the pinned LeanIn
+  package in its manifest. `lake-manifest.json`, `test/lake-manifest.json`,
+  `packages/api/lake-manifest.json`, `test/api-consumer/lake-manifest.json`,
+  `packages/grpc/lake-manifest.json` and `flake.lock` are tracked.
 - Both package libraries (`Otel.LeanIn` in `packages/api` and `Otel.Install` at the root) are
   built with `warningAsError` enabled.
 
