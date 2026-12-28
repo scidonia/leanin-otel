@@ -146,15 +146,16 @@ def fileSink (config : Config := {}) (minSeverityNumber : Nat := 0) (enabled : B
         let sink ← buildExporterSink exporter "file" minSeverityNumber delivery reporter clock
         pure (.ok sink)
 
-/-- Build a log sink encoding records as OTLP/JSON through `Otel.Export.OtlpHttp.logsExporter`.
+/-- Build a log sink encoding records as OTLP/HTTP through `Otel.Export.OtlpHttp.logsExporter`.
 
-The effective `config.logs` signal configuration is enabled on a copy so the exporter refuses only
-a missing endpoint or unsupported protocol (surfaced as `ExportError` with operation
-`"configure"`). Only the OTLP format is supported; `config.console.format` must be `.otlp`. Each
-`LogRecord` is passed unflattened to `Otel.Otlp.encodeLogs`, preserving typed bodies, ordered and
-duplicate attributes, timestamps, severity, span context, resource and scope. A disabled policy
-returns an inert sink before format validation or exporter construction, so no transport or worker
-side effects occur. -/
+Encoding follows `config.logs.protocol`: `http/json` passes each `LogRecord` unflattened to
+`Otel.Otlp.encodeLogs`, and `http/protobuf` passes it to `Otel.Otlp.Protobuf.encodeLogs`,
+preserving typed bodies, ordered and duplicate attributes, timestamps, severity, span context,
+resource and scope. The effective `config.logs` signal configuration is enabled on a copy so the
+exporter refuses only a missing endpoint or unsupported protocol (surfaced as `ExportError` with
+operation `"configure"`). Only the OTLP format is supported; `config.console.format` must be
+`.otlp`. A disabled policy returns an inert sink before format validation or exporter
+construction, so no transport or worker side effects occur. -/
 def otlpSink (config : Config := {}) (minSeverityNumber : Nat := 0) (enabled : Bool := true)
     (delivery : SinkDelivery := .async)
     (transport : Otel.Export.Transport.Transport := Otel.Export.Transport.defaultTransport)

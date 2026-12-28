@@ -637,7 +637,7 @@ private def checkIn5 (h : Harness) : IO Unit := do
       { traces :=
           { exporters := [ExporterKind.otlp]
             endpoint := some "http://127.0.0.1:4318/v1/traces"
-            protocol := Protocol.unsupported "http/protobuf"
+            protocol := Protocol.unsupported "grpc"
             enabled := true }
         logs := { exporters := [] }
         metrics := { exporters := [] }
@@ -645,7 +645,7 @@ private def checkIn5 (h : Harness) : IO Unit := do
         metricExportIntervalMs := 0 }
     let bundle ← registerBundle bundlesB (← Otel.Install.install in5bConfig teB.opts)
     checkEq h "IN5B install warning unsupportedProtocol" bundle.warnings
-      [ InstallWarning.unsupportedProtocol Signal.traces "http/protobuf"
+      [ InstallWarning.unsupportedProtocol Signal.traces "grpc"
       , InstallWarning.noExporter [Signal.traces, Signal.logs, Signal.metrics] ]
     checkEq h "IN5B warn emits both messages in order" (← teB.warns.get)
       (bundle.warnings.map InstallWarning.message)
@@ -2180,6 +2180,115 @@ private def checkLsi4 (h : Harness) : IO Unit := do
   finally
     shutdownAll bundles
 
+private def checkLsi5 (h : Harness) : IO Unit := do
+  let bundles ← IO.mkRef ([] : List Otel.Install.Telemetry)
+  let requestsRef ← IO.mkRef ([] : List HttpReq)
+  let warnRef ← IO.mkRef ([] : List String)
+  let failureRef ← IO.mkRef ([] : List ExportFailure)
+  try
+    let lsi5Env : List (String × String) :=
+      [ ("OTEL_TRACES_EXPORTER", "none")
+      , ("OTEL_LOGS_EXPORTER", "none")
+      , ("OTEL_METRICS_EXPORTER", "none")
+      , ("OTEL_BSP_SCHEDULE_DELAY", "0")
+      , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
+    let parsed := Config.parse lsi5Env
+    let protoUrl := "http://127.0.0.1:4318/v1/logs"
+    let unsupportedUrl := "http://127.0.0.1:9/v1/logs"
+    let config :=
+      { parsed.config with
+        logSinks :=
+          [ { kind := .otlp, delivery := .direct, format := none
+              otlp :=
+                { endpoint := some protoUrl
+                  protocol := Protocol.httpProtobuf } }
+          , { kind := .otlp, delivery := .direct
+              otlp :=
+                { endpoint := some unsupportedUrl
+                  protocol := Protocol.unsupported "grpc" } } ] }
+    let opts : Options :=
+      { clock := Clock.fixed 1700000000000000000
+        transport := recordingTransport requestsRef
+        consoleWrite := fun _ => pure ()
+        errorReporter := fun failure => failureRef.modify (· ++ [failure])
+        newTraceId := pure fixedTraceId
+        newSpanId := pure fixedSpanId
+        warn := fun message => warnRef.modify (· ++ [message])
+        stdoutWrite := fun _ => pure ()
+        stderrWrite := fun _ => pure () }
+    let bundle ← registerBundle bundles
+      (← Otel.Install.installFromParseResult { parsed with config := config } opts)
+    let unsupportedLogs :=
+      bundle.warnings.filterMap (fun w =>
+        match w with
+        | .unsupportedProtocol .logs proto => some proto
+        | _ => none)
+    checkEq h "LSI5 exactly one unsupported logs protocol warning grpc"
+      unsupportedLogs ["grpc"]
+    let refusedLogs :=
+      bundle.warnings.filter (fun w =>
+        match w with
+        | .exporterRefused .logs _ => true
+        | _ => false)
+    checkEq h "LSI5 no logs exporter refused warning for protobuf entry"
+      refusedLogs ([] : List InstallWarning)
+    let logsInNoExporter := bundle.warnings.any (fun w =>
+      match w with
+      | .noExporter signals => signals.contains Signal.logs
+      | _ => false)
+    checkEq h "LSI5 noExporter warning excludes active logs"
+      logsInNoExporter false
+    check h "LSI5 logs signal active"
+      (bundle.activeSignals.contains Signal.logs)
+      s!"active signals: {repr bundle.activeSignals}"
+    let stats ← Logger.sinkStats bundle.logger
+    check h "LSI5 sinkStats lists exactly one live otlp sink"
+      (stats.length == 1 &&
+        (stats[0]?.map (fun entry => entry.1)) == some "otlp" &&
+        stats.all (fun entry => !entry.2.stopped))
+      s!"sink stats: {repr stats}"
+    let infoTime := 1700000000000000100
+    let infoObserved := 1700000000000000200
+    Logger.info bundle.logger (Value.string "lsi5-info")
+      (timeUnixNano := some infoTime) (observedTimeUnixNano := some infoObserved)
+    checkEq h "LSI5 flush bounded"
+      ((← runBounded bundle.flush) == some ()) true
+    let expectedRecord : LogRecord :=
+      { timeUnixNano := infoTime
+        observedTimeUnixNano := infoObserved
+        severityNumber := Severity.info.number
+        severityText := Severity.info.text
+        body := Value.string "lsi5-info"
+        attributes := []
+        spanContext := none
+        resource := Resource.build config none
+        scope := { name := "leanin-otel", version := "0.1.0", attributes := [] } }
+    let expectedProto := Otel.Otlp.Protobuf.encodeLogs [expectedRecord]
+    let expectedJson := Otel.Otlp.encodeLogs [expectedRecord]
+    let reqs ← requestsRef.get
+    let requestOk :=
+      match reqs with
+      | [req] =>
+          req.method == "POST" &&
+            req.url == protoUrl &&
+            req.headers == [("Content-Type", "application/x-protobuf")] &&
+            req.body.toUTF8 == expectedProto &&
+            req.body.toUTF8 != expectedJson.toUTF8 &&
+            req.body.toUTF8.size > 0 &&
+            !(req.body.startsWith "{")
+      | _ => false
+    check h "LSI5 sends one protobuf OTLP/HTTP request with headers and body"
+      requestOk
+      s!"requests: {repr reqs}"
+    checkEq h "LSI5 unsupported entry sends no request"
+      (reqByUrl? reqs unsupportedUrl).isNone true
+    checkEq h "LSI5 sink failures empty"
+      (← failureRef.get) ([] : List ExportFailure)
+    checkEq h "LSI5 shutdown bounded"
+      ((← runBounded bundle.shutdown) == some ()) true
+  finally
+    shutdownAll bundles
+
 def checkInstall (h : Harness) : IO Unit := do
   checkIn1 h
   checkIn2 h
@@ -2198,5 +2307,6 @@ def checkInstall (h : Harness) : IO Unit := do
   checkLsi2 h
   checkLsi3 h
   checkLsi4 h
+  checkLsi5 h
 
 end OtelTest

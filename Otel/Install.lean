@@ -305,7 +305,7 @@ private def buildProgrammaticLogSink (config : Config) (options : Options)
         match signal.protocol with
         | .unsupported protocol =>
             pure (none, [.unsupportedProtocol .logs protocol])
-        | .httpJson =>
+        | .httpJson | .httpProtobuf =>
             let sinkConfig :=
               { config with
                 console := { config.console with format := format }

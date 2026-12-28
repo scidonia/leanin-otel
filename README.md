@@ -430,10 +430,13 @@ The built-in sink constructors in `Otel.Log.Provider` return
 - `otlpSink` takes a `transport` (default `Otel.Export.Transport.defaultTransport`), requires
   `config.console.format == .otlp` and otherwise refuses with a configure error, and calls
   `Otel.Export.OtlpHttp.logsExporter` with a copy of `config` whose `logs.enabled` is set to
-  `true` (so only a missing endpoint or unsupported protocol refuses). Each `LogRecord` is
-  passed to `Otel.Otlp.encodeLogs` without flattening, preserving typed bodies, ordered and
-  duplicate attributes, timestamps, severity, span context, resource and scope. Its sink name
-  is `"otlp"`.
+  `true` (so only a missing endpoint or unsupported protocol refuses). Encoding follows
+  `config.logs.protocol`: `http/json` passes each `LogRecord` to `Otel.Otlp.encodeLogs` and
+  `http/protobuf` passes it to `Otel.Otlp.Protobuf.encodeLogs`. A `Content-Type` configured in
+  `config.logs.headers` (matched case-insensitively) is kept, otherwise the default is
+  `application/json` for `http/json` and `application/x-protobuf` for `http/protobuf`. Both
+  preserve the OTLP envelope, typed bodies, ordered and duplicate attributes, timestamps,
+  severity, span context, resource and scope. Its sink name is `"otlp"`.
 
 Every built-in constructor checks `enabled` before format validation or exporter
 construction: `enabled := false` returns `LogSink.disabled name minSeverityNumber` (an inert
@@ -950,7 +953,8 @@ in `test/OtelTest.lean`: `foundation`, `conventions`, `export`, `testing`, `otlp
   flush and shutdown, and post-shutdown rejection. It also covers env-selected and
   programmatic sink coexistence, disabled/invalid `Config.logSinks` entries,
   `Options.extraLogSinks`, failure bridging to `Options.errorReporter`, sink stats/drops,
-  `Telemetry.flush`/`shutdown` drain and idempotence, and legacy single-queue preservation.
+  `Telemetry.flush`/`shutdown` drain and idempotence, programmatic OTLP `http/protobuf` sinks,
+  and legacy single-queue preservation.
 - `test/OtelTest/Log.lean` adds multi-sink logger coverage: sink creation, disabled handling,
   per-sink threshold pre-filtering before clock reads, fan-out with failure isolation and
   reporting, async/direct delivery, drop and lifecycle stats, `Logger.logSync`/`fatal`,
