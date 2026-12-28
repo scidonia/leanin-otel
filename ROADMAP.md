@@ -23,7 +23,9 @@ protocol-adapter telemetry contract. The 0.1 delivery remains in git history.
   dev-shell tool list, pin-file inventory, package guidance and gate claims for the third
   `packages/grpc` package (amendments revisions 6 and 7). L1 and T1 also share
   `packages/api/lakefile.lean` to register `Otel.Sink` and `Otel.Observer` (amendment
-  revision 8).
+  revision 8). H1 shares `test/lakefile.toml` and `test/lake-manifest.json` for the OpenSSL
+  link arguments and inherited sc-http-lean/sc_tls dependencies required by the root gate
+  (amendment revision 9).
 - **Late binding without abandoning explicit handles.** The API package provides inert defaults
   and an explicit optional global/current telemetry slot that `Otel.Install` can populate at
   startup. Explicit handles remain the deterministic path for tests and embedding and override
@@ -345,6 +347,55 @@ gate `nix develop -c lake build && nix develop -c lake test`.
           "basis": "shared-surface"
         }
       ]
+    },
+    {
+      "revision": 9,
+      "source": "#proposal",
+      "reason": "H1 adds root sc-http-lean/sc_tls dependencies; test/lake-manifest.json must regenerate and test/lakefile.toml needs OpenSSL link args for the root gate",
+      "changes": [
+        {
+          "item": "H1",
+          "field": "ownedPaths",
+          "kind": "ownership",
+          "from": [
+            "Otel/Export/Transport.lean",
+            "Otel/Export/Http.lean",
+            "Otel/Export/Http",
+            "Otel/Export/OtlpHttp.lean",
+            "Otel/Config.lean",
+            "Otel/Install.lean",
+            "lakefile.lean",
+            "lake-manifest.json",
+            "flake.nix",
+            "flake.lock",
+            "test/OtelTest/OtlpHttp.lean",
+            "test/OtelTest/Collector.lean",
+            "test/OtelTest/E2E.lean",
+            "test/OtelTest.lean",
+            "README.md"
+          ],
+          "to": [
+            "Otel/Export/Transport.lean",
+            "Otel/Export/Http.lean",
+            "Otel/Export/Http",
+            "Otel/Export/OtlpHttp.lean",
+            "Otel/Config.lean",
+            "Otel/Install.lean",
+            "lakefile.lean",
+            "lake-manifest.json",
+            "flake.nix",
+            "flake.lock",
+            "test/lakefile.toml",
+            "test/lake-manifest.json",
+            "test/OtelTest/OtlpHttp.lean",
+            "test/OtelTest/Collector.lean",
+            "test/OtelTest/E2E.lean",
+            "test/OtelTest.lean",
+            "README.md"
+          ],
+          "basis": "shared-surface"
+        }
+      ]
     }
   ],
   "collector": "dag/otel-0.2",
@@ -601,7 +652,7 @@ gate `nix develop -c lake build && nix develop -c lake test`.
       "ownedPaths": [
         "Otel/Export/Transport.lean",
         "Otel/Export/Http.lean",
-        "Otel/Export/Http/",
+        "Otel/Export/Http",
         "Otel/Export/OtlpHttp.lean",
         "Otel/Config.lean",
         "Otel/Install.lean",
@@ -609,6 +660,8 @@ gate `nix develop -c lake build && nix develop -c lake test`.
         "lake-manifest.json",
         "flake.nix",
         "flake.lock",
+        "test/lakefile.toml",
+        "test/lake-manifest.json",
         "test/OtelTest/OtlpHttp.lean",
         "test/OtelTest/Collector.lean",
         "test/OtelTest/E2E.lean",
