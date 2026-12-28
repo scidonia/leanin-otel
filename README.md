@@ -69,9 +69,9 @@ its inherited `leanin-core` path package, with no exporter, installation, `sc-ht
   headers), `pkg-config` and `python3`. Use the dev shell rather than a host `lean`/`lake`
   installation.
 - The LeanIn dependency is pinned from Git at revision
-  `919801f4aae2acb81992d727fce05d5dc84fe33e` (LeanIn v0.35.0) in `lakefile.lean`,
+  `02b5feb520ee03e2a33eef7cb38591c84be6e70a` (LeanIn v0.36.0) in `lakefile.lean`,
   `packages/api/lakefile.lean` and `test/lakefile.toml`; `packages/grpc/lakefile.lean` pins
-  LeanIn for that optional package at tag `v0.35.0`, resolved to the same revision in its
+  LeanIn for that optional package at tag `v0.36.0`, resolved to the same revision in its
   manifest, and its full release pin table is recorded in
   [packages/grpc/README.md](packages/grpc/README.md). `packages/journald/lakefile.lean`
   requires only `leanin-otel-api` by path, and its manifest inherits the same pinned LeanIn
@@ -83,10 +83,10 @@ its inherited `leanin-core` path package, with no exporter, installation, `sc-ht
   `flake.lock` are tracked; the optional packages also track their own `lakefile.lean`,
   `lake-manifest.json`, `lean-toolchain` and `README.md` under `packages/grpc` and
   `packages/journald`.
-- The root package additionally requires the released `sc-http-lean` v0.34.2 `http` package
+- The root package additionally requires the released `sc-http-lean` v0.34.3 `http` package
   and its `«transport-std»` subpackage (subdirectory `packages/transport-std`) from
   `https://github.com/scidonia/sc-http-lean.git`, materialized at revision
-  `705c54b8b8ded60cf364067d30e15096d7cffcb0`; the materialized closure also contains inherited
+  `e51a749c06958cfa45f1b640d670bad9dcec1b6e`; the materialized closure also contains inherited
   `sc_tls` from `https://github.com/scidonia/sc-tls-lean.git` at v0.9.0 (revision
   `d6496a88f9a08288b9fb418a40144095175deb86`). The API package still requires only LeanIn, so
   `packages/api/lake-manifest.json` contains only `leanin` and inherited `leanin-core`, with no
@@ -176,7 +176,7 @@ path = ".."
 [[require]]
 name = "leanin"
 git = "https://github.com/scidonia/leanin"
-rev = "919801f4aae2acb81992d727fce05d5dc84fe33e"
+rev = "02b5feb520ee03e2a33eef7cb38591c84be6e70a"
 ```
 
 The root package requires pinned LeanIn itself; `test/` also declares the direct `leanin`
@@ -243,7 +243,7 @@ def installFromEnvironment (options : Options := {}) : IO Telemetry
 | `extraLogSinks` | `List LogSink` | `[]` |
 
 `Options.transport` defaults to `Export.Transport.defaultTransport`, an alias for
-`Otel.Export.Http.defaultTransport`, the released `sc-http-lean` v0.34.2 `transport-std`
+`Otel.Export.Http.defaultTransport`, the released `sc-http-lean` v0.34.3 `transport-std`
 adapter. The default transport sends one HTTP/1.1 exchange per request over plain `http://` or
 `https://`, and verifies TLS for `https://` connections (server hostname and peer certificate
 against the platform trust store plus the optional PEM CA file from the signal's certificate
@@ -563,7 +563,7 @@ export failure with the status code and a response body truncated to at most 512
 There is no automatic SDK retry; failed batches are reported through `Options.errorReporter`.
 
 The default transport (`Otel.Export.Transport.defaultTransport`, an alias for
-`Otel.Export.Http.defaultTransport`) is an adapter over the released `sc-http-lean` v0.34.2
+`Otel.Export.Http.defaultTransport`) is an adapter over the released `sc-http-lean` v0.34.3
 `transport-std` package. It accepts `http://` and `https://` URLs and sends one HTTP/1.1
 exchange per request over a one-shot connection with no ALPN offer (no HTTP/2 negotiation).
 Each request head is rendered as `METHOD /path HTTP/1.1` (query preserved), a generated `Host`
@@ -748,11 +748,10 @@ records it.
 
 Pinned combinators:
 
-- `withSpanPinned`/`inSpanPinned` return `LeanIn.Runtime.Pinned α`; they read the calling
-  pinned step's propagated `Local` via `Pinned.awaitTask`/`Task.Async.local`, start the span,
-  run the body under the child `Local` through `Task.Async.withLocal` and
-  `Pinned.awaitTask`, end the span on success, and record error status and an exception event
-  on failure before propagating it.
+- `withSpanPinned`/`inSpanPinned` return `LeanIn.Runtime.Pinned α`; they read the pinned
+  ambient `Local` via `Pinned.local` (source spelling `Pinned.«local»`), start the span,
+  install the child `Local` via `Pinned.withLocal`, end the span on success, and record error
+  status and an exception event on failure before propagating it.
 
 Service handler wrapper:
 
@@ -834,10 +833,10 @@ same rules as the rest of the API package.
 ### sc-http-lean adapter wiring
 
 Actual wiring for the sc-http-lean `transport-leanin` and `http-server-leanin` adapters lives
-in the sc-http-lean repository, not here. It waits on LeanIn `Pinned.local`/`withLocal`
-(`scidonia/leanin#334`), which is absent from the pinned LeanIn revision
-`919801f4aae2acb81992d727fce05d5dc84fe33e`; the `leanin-otel-api` package does not require
-it and no LeanIn `Pinned.local`/`withLocal` support or per-route accessor is implemented here.
+in the sc-http-lean repository, not here. Pinned LeanIn v0.36.0 provides `Pinned.local`/
+`withLocal` (previously waited on `scidonia/leanin#334`), and this repository's pinned span
+combinators use them. The `leanin-otel-api` package does not require sc-http-lean, and no
+per-route accessor is implemented here.
 
 ### No-telemetry build contract
 

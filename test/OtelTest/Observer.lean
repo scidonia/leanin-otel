@@ -1225,10 +1225,10 @@ private def checkObs7 (h : Harness) : IO Unit := do
     (!wiringNorm.contains "## Metrics, logging, resource and scope details")
   obs7Contains h "OBS7 wiring subsection binds adapters to sc-http-lean repository" wiringNorm
     "Actual wiring for the sc-http-lean `transport-leanin` and `http-server-leanin` adapters lives in the sc-http-lean repository, not here."
-  obs7Contains h "OBS7 wiring subsection binds LeanIn Pinned.local/withLocal wait and issue" wiringNorm
-    "It waits on LeanIn `Pinned.local`/`withLocal` (`scidonia/leanin#334`), which is absent from the pinned LeanIn revision `919801f4aae2acb81992d727fce05d5dc84fe33e`"
-  obs7Contains h "OBS7 wiring subsection binds no LeanIn support in API package" wiringNorm
-    "the `leanin-otel-api` package does not require it and no LeanIn `Pinned.local`/`withLocal` support or per-route accessor is implemented here."
+  obs7Contains h "OBS7 wiring subsection binds pinned LeanIn v0.36.0 Pinned.local/withLocal and combinator use" wiringNorm
+    "Pinned LeanIn v0.36.0 provides `Pinned.local`/ `withLocal` (previously waited on `scidonia/leanin#334`), and this repository's pinned span combinators use them."
+  obs7Contains h "OBS7 wiring subsection binds no sc-http-lean requirement or per-route accessor in API package" wiringNorm
+    "The `leanin-otel-api` package does not require sc-http-lean, and no per-route accessor is implemented here."
 
   check h "OBS7 no-telemetry subsection exists and nonempty"
     (noTelSection?.isSome && !noTelNorm.isEmpty)
