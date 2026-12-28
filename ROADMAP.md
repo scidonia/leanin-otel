@@ -529,6 +529,10 @@ gate `nix develop -c lake build && nix develop -c lake test`.
     {
       "interface": "OBSERVER",
       "commit": "6b3856cfeccd3d2da9f3d50f0963aaf3cf9ddea1"
+    },
+    {
+      "interface": "LOG_SINK",
+      "commit": "76bfe4d926c413d9bc4f0878d614615f36a2a6ed"
     }
   ],
   "items": [
