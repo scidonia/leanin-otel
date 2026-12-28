@@ -159,6 +159,23 @@ private def sortStrings (xs : List String) : List String :=
 private def hasLine (head line : String) : Bool :=
   (head.splitOn "\r\n").any (fun l => l == line)
 
+private def headerValue? (head name : String) : Option String :=
+  let lower := name.toLower
+  let lines := head.splitOn "\r\n"
+  match lines with
+  | [] => none
+  | _ :: headerLines =>
+      let found := headerLines.findSome? fun line =>
+        if line.isEmpty then none
+        else
+          match line.splitOn ":" with
+          | key :: rest =>
+              if key.toLower == lower && !rest.isEmpty then
+                some (String.intercalate ":" rest).trimAscii.toString
+              else none
+          | [] => none
+      found
+
 private def errText (e : Otel.ExportError) : String :=
   s!"{e.operation}: {e.message} ({e.details})"
 
@@ -195,15 +212,16 @@ private def checkCol0 (h : Harness) : IO Unit := do
     check h "COL0 recorded path is exact request target"
       (req?.map (·.path) == some "/fixture/probe")
       s!"got {reprStr (req?.map (·.path))}"
-    let expectedHead :=
-      s!"POST /fixture/probe HTTP/1.1\r\n" ++
-      s!"Host: 127.0.0.1:{c.port.toNat}\r\n" ++
-      "Content-Type: application/json\r\n" ++
-      s!"Content-Length: {probeBody.toUTF8.size}\r\n" ++
-      "Connection: close\r\n" ++
-      "\r\n"
-    check h "COL0 recorded head is the full HTTP/1.1 request head"
-      (req?.map (·.head) == some expectedHead)
+    check h "COL0 recorded head is a semantic HTTP/1.1 POST request head"
+      (match req? with
+       | some req =>
+           (req.head.splitOn "\r\n").headD "" == "POST /fixture/probe HTTP/1.1" &&
+             req.head.endsWith "\r\n\r\n" &&
+             headerValue? req.head "Host" == some s!"127.0.0.1:{c.port.toNat}" &&
+             headerValue? req.head "Content-Type" == some "application/json" &&
+             headerValue? req.head "Content-Length" ==
+               some s!"{probeBody.toUTF8.size}"
+       | none => false)
       s!"got {reprStr (req?.map (·.head))}"
     check h "COL0 recorded body matches sent UTF-8 body"
       (req?.map (·.body) == some probeBody)
