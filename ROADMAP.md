@@ -277,6 +277,18 @@ gate `nix develop -c lake build && nix develop -c lake test`.
       ],
       "commit": "otel: add final application fixtures and package docs"
     }
+  ],
+  "settlements": [
+    {
+      "interface": "OTLP_CONFIG",
+      "commit": "0f357770000a1785469b9df2bd74d0cd1e11ab90",
+      "reason": "X1 config parser landed"
+    },
+    {
+      "interface": "OTLP_BACKEND",
+      "commit": "0f357770000a1785469b9df2bd74d0cd1e11ab90",
+      "reason": "X1 backend seam landed"
+    }
   ]
 }
 ```
