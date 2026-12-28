@@ -113,15 +113,14 @@ private def mkFakeBackend (backendName : String) (protocols : List Protocol)
     (rec : FakeRecords) : OtlpBackend :=
   { name := backendName
     protocols := protocols
-    start := fun _ =>
-      Except.ok
+    start := fun _ => pure (Except.ok
         { tracesExporter := makeFakeExporter backendName "traces"
             (fun c => c.traces) rec.trace
           logsExporter := makeFakeExporter backendName "logs"
             (fun c => c.logs) rec.log
           metricsExporter := makeFakeExporter backendName "metrics"
             (fun c => c.metrics) rec.metric
-          shutdown := rec.shutdowns.modify (fun n => n + 1) } }
+          shutdown := rec.shutdowns.modify (fun n => n + 1) }) }
 
 private def allFakeRecords (rec : FakeRecords) : IO (List ObservedExport) := do
   pure ((← rec.trace.get) ++ (← rec.log.get) ++ (← rec.metric.get))
@@ -431,7 +430,7 @@ private def checkDefaultHttpAdapter (h : Harness) : IO Unit := do
     checkEq h "B4 default HTTP backend name" directBackend.name "otlp-http"
     checkEq h "B4 default HTTP backend advertises both HTTP protocols"
       directBackend.protocols [Protocol.httpJson, Protocol.httpProtobuf]
-    match directBackend.start parsed.config with
+    match ← directBackend.start parsed.config with
     | Except.ok session =>
         session.shutdown
         check h "B4 default HTTP session starts and shuts down" true

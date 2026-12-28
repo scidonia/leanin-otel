@@ -11,7 +11,7 @@ import LeanIn.Task.Error
 import LeanIn.Sched.Executor
 
 /-!
-Loopback cleartext h2c unary smoke check for the optional `leanin-otel-grpc` package.
+Loopback cleartext h2c unary smoke check for the optional `leanin-otel-otlp` package.
 
 The executable starts a stdlib-only Go cleartext HTTP/2 peer under `tests/peer`, runs an echo call
 and a zero-byte-response call through `GrpcLeanin.unary` over an explicit `.cleartext` channel,

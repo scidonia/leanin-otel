@@ -25,6 +25,6 @@ structure OtlpBackendSession where
 structure OtlpBackend where
   name : String
   protocols : List Protocol
-  start : Config → Except ExportError OtlpBackendSession
+  start : Config → IO (Except ExportError OtlpBackendSession)
 
 end Otel.Export.Backend

@@ -26,7 +26,8 @@ lean_lib Otel.Install where
     .one `Otel.Json,
     .one `Otel.Log.Provider,
     .one `Otel.Metrics.Provider,
-    .andSubmodules `Otel.Otlp,
+    .one `Otel.Otlp,
+    .one `Otel.Otlp.Protobuf,
     .one `Otel.Resource,
     .one `Otel.Testing,
     .one `Otel.Tracer.Provider

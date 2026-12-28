@@ -1,7 +1,10 @@
+import Otel.Config
 import Otel.Export
+import Otel.Export.Backend
 import Otel.Grpc.Client
-import Otel.Grpc.Config
+import Otel.Grpc.Endpoint
 import Otel.Grpc.Exporter
+import Otel.Otlp.Backends
 import Otel.Otlp.Protobuf
 import Lean.Data.Json
 import Grpc
@@ -18,7 +21,7 @@ import LeanIn.Task.Error
 import LeanIn.Sched.Executor
 
 /-!
-Loopback smoke check for the optional `leanin-otel-grpc` package's OTLP/gRPC exporters.
+Loopback smoke check for the optional `leanin-otel-otlp` package's OTLP/gRPC exporters.
 
 The executable starts the stdlib-only Go OTLP loopback peer under `tests/otlp-peer` per row, checks
 configuration parsing and refusals (`CONFIG1`), one shared-channel export of traces, logs and
@@ -65,7 +68,7 @@ private def requireSubstring (label text needle : String) : IO Unit :=
 private def headerValue? (headers : List (String × String)) (key : String) : Option String :=
   (headers.find? (fun entry => entry.1 == key)).map (·.2)
 
-private def hasWarning (warnings : List Otel.Grpc.Warning) (code : Otel.Grpc.WarningCode)
+private def hasWarning (warnings : List Otel.Warning) (code : Otel.WarningCode)
     (varName : String) : Bool :=
   warnings.any (fun warning => warning.code == code && warning.«variable» == varName)
 
@@ -93,10 +96,10 @@ private def requireExportError (label : String) (result : Except Otel.ExportErro
 
 /-! ## Config, data and encoding helpers -/
 
-private def parseConfig (env : List (String × String)) : Otel.Grpc.Config :=
-  (Otel.Grpc.Config.parse env).config
+private def parseConfig (env : List (String × String)) : Otel.Config :=
+  (Otel.Config.parse env).config
 
-private def requireEndpoint (signal : String) (signalConfig : Otel.Grpc.SignalConfig)
+private def requireEndpoint (signal : String) (signalConfig : Otel.SignalConfig)
     (host : String) (port : Nat) (security : Otel.Grpc.Security) : IO Unit :=
   let expectedScheme :=
     match security with
@@ -104,15 +107,20 @@ private def requireEndpoint (signal : String) (signalConfig : Otel.Grpc.SignalCo
     | .tls => "https"
   match signalConfig.endpoint with
   | none => throw (IO.userError s!"{signal}: expected endpoint, got none")
-  | some endpoint => do
-      requireEq s!"{signal} endpoint host" endpoint.host host
-      requireEq s!"{signal} endpoint port" endpoint.port port
-      requireEq s!"{signal} endpoint security" endpoint.security security
-      requireEq s!"{signal} endpoint scheme" endpoint.scheme expectedScheme
-      requireEq s!"{signal} endpoint authority" endpoint.authority s!"{host}:{port}"
+  | some raw => do
+      match Otel.Grpc.Endpoint.parse raw with
+      | .error detail =>
+          throw (IO.userError s!"{signal}: endpoint {repr raw} failed validation: {detail}")
+      | .ok endpoint => do
+          requireEq s!"{signal} endpoint host" endpoint.host host
+          requireEq s!"{signal} endpoint port" endpoint.port port
+          requireEq s!"{signal} endpoint security" endpoint.security security
+          requireEq s!"{signal} endpoint scheme" endpoint.scheme expectedScheme
+          requireEq s!"{signal} endpoint authority" endpoint.authority s!"{host}:{port}"
 
 private def peerEnv (addr : String) (extra : List (String × String)) : List (String × String) :=
-  [("OTEL_EXPORTER_OTLP_ENDPOINT", s!"http://{addr}")] ++ extra
+  [ ("OTEL_EXPORTER_OTLP_ENDPOINT", s!"http://{addr}")
+  , ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc") ] ++ extra
 
 private def tracesOnly (addr : String) (extra : List (String × String)) :
     List (String × String) :=
@@ -454,7 +462,7 @@ private def controlState (addr : String) : IO ControlState := do
       | .ok state => pure state
       | .error detail => throw (IO.userError s!"control response parse failed: {detail}")
 
-private def makeTracesClient (config : Config) :
+private def makeTracesClient (config : Otel.Config) :
     IO (Client × Otel.SpanExporter) := do
   require "traces signal enabled" config.traces.enabled
   let client ←
@@ -469,18 +477,27 @@ private def makeTracesClient (config : Config) :
 
 /-! ## Rows -/
 
+private def requireClientConfigureError (env : List (String × String)) (needle : String) : IO Unit := do
+  match ← Client.new (parseConfig env) with
+  | .ok client => do
+      let _ ← Client.close client
+      throw (IO.userError
+        s!"expected configure refusal containing {repr needle}, got client")
+  | .error error => checkConfigureError error needle
+
 private def rowConfig : IO Unit := do
-  let empty := Otel.Grpc.Config.parse []
+  let empty := Otel.Config.parse []
   require "default: traces disabled" (!empty.config.traces.enabled)
   require "default: logs disabled" (!empty.config.logs.enabled)
   require "default: metrics disabled" (!empty.config.metrics.enabled)
-  requireEq "default protocol" empty.config.traces.protocol "grpc"
+  requireEq "default protocol" empty.config.traces.protocol .httpJson
   requireEq "default timeout" empty.config.traces.timeoutMs 10000
   require "default endpoint none" empty.config.traces.endpoint.isNone
   requireEq "default warnings" empty.warnings.length 0
 
-  let generic := Otel.Grpc.Config.parse
-    [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://Collector.Test")]
+  let generic := Otel.Config.parse
+    [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://Collector.Test")
+    , ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc") ]
   require "generic endpoint enables all" (generic.config.traces.enabled &&
     generic.config.logs.enabled && generic.config.metrics.enabled)
   requireEndpoint "traces" generic.config.traces "collector.test" 4317 .cleartext
@@ -488,21 +505,28 @@ private def rowConfig : IO Unit := do
   requireEndpoint "metrics" generic.config.metrics "collector.test" 4317 .cleartext
   let derivedAddress? :=
     match generic.config.traces.endpoint with
-    | some endpoint => some endpoint.authority
+    | some raw =>
+        match Otel.Grpc.Endpoint.parse raw with
+        | .ok endpoint => some endpoint.authority
+        | .error _ => none
     | none => none
   requireEq "derived default address" derivedAddress? (some "collector.test:4317")
   requireEq "generic warnings" generic.warnings.length 0
 
   let tlsDefault := parseConfig
-    [("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector.test:8443")]
+    [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector.test:8443")
+    , ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc") ]
   requireEndpoint "https" tlsDefault.traces "collector.test" 8443 .tls
   let httpsScheme? :=
     match tlsDefault.traces.endpoint with
-    | some endpoint => some endpoint.scheme
+    | some raw =>
+        match Otel.Grpc.Endpoint.parse raw with
+        | .ok endpoint => some endpoint.scheme
+        | .error _ => none
     | none => none
   requireEq "https scheme" httpsScheme? (some "https")
 
-  let parsed := Otel.Grpc.Config.parse
+  let parsed := Otel.Config.parse
     [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://h:4317")
     , ("OTEL_EXPORTER_OTLP_HEADERS", "a=one%20two,b=2,a=three,broken")
     , ("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "a=5,c=4,=bad")
@@ -526,82 +550,96 @@ private def rowConfig : IO Unit := do
   require "warning logs timeout"
     (hasWarning parsed.warnings .invalidDuration "OTEL_EXPORTER_OTLP_LOGS_TIMEOUT")
 
-  let protocolBad := Otel.Grpc.Config.parse
+  let protocolBad := Otel.Config.parse
     [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://h:4317")
     , ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf") ]
-  require "unsupported protocol disables all" (!protocolBad.config.traces.enabled &&
-    !protocolBad.config.logs.enabled && !protocolBad.config.metrics.enabled)
-  require "warning unsupported protocol"
-    (hasWarning protocolBad.warnings .unsupportedProtocol "OTEL_EXPORTER_OTLP_PROTOCOL")
-  requireEq "stored unsupported protocol"
-    protocolBad.config.traces.protocol "http/protobuf"
+  require "shared http/protobuf enables all" (protocolBad.config.traces.enabled &&
+    protocolBad.config.logs.enabled && protocolBad.config.metrics.enabled)
+  requireEq "stored http/protobuf protocol"
+    protocolBad.config.traces.protocol .httpProtobuf
+  requireEq "http/protobuf parser warnings" protocolBad.warnings.length 0
+  requireClientConfigureError
+    [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://h:4317")
+    , ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf") ]
+    "no enabled OTLP/gRPC signal"
 
-  let protocolOverride := Otel.Grpc.Config.parse
+  let protocolUnsupported := Otel.Config.parse
+    [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://h:4317")
+    , ("OTEL_EXPORTER_OTLP_PROTOCOL", "thrift") ]
+  require "unsupported protocol disables all" (!protocolUnsupported.config.traces.enabled &&
+    !protocolUnsupported.config.logs.enabled && !protocolUnsupported.config.metrics.enabled)
+  require "warning unsupported protocol"
+    (hasWarning protocolUnsupported.warnings .unsupportedProtocol
+      "OTEL_EXPORTER_OTLP_PROTOCOL")
+  requireEq "stored unsupported protocol"
+    protocolUnsupported.config.traces.protocol (.unsupported "thrift")
+
+  let protocolOverride := Otel.Config.parse
     [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://h:4317")
     , ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
     , ("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/json") ]
-  require "protocol override disables traces only"
-    (!protocolOverride.config.traces.enabled && protocolOverride.config.logs.enabled &&
+  require "protocol override keeps traces enabled"
+    (protocolOverride.config.traces.enabled && protocolOverride.config.logs.enabled &&
       protocolOverride.config.metrics.enabled)
-  require "warning traces protocol"
-    (hasWarning protocolOverride.warnings .unsupportedProtocol
-      "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL")
+  requireEq "traces protocol override" protocolOverride.config.traces.protocol .httpJson
+  requireEq "logs protocol inheritance" protocolOverride.config.logs.protocol .grpc
+  requireEq "protocol override parser warnings" protocolOverride.warnings.length 0
 
-  let badPath := Otel.Grpc.Config.parse
-    [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://h:4317/v1/traces")]
-  require "invalid path disables all" (!badPath.config.traces.enabled &&
-    !badPath.config.logs.enabled && !badPath.config.metrics.enabled)
-  require "warning invalid path"
-    (hasWarning badPath.warnings .invalidEndpoint "OTEL_EXPORTER_OTLP_ENDPOINT")
-  let badQuery := Otel.Grpc.Config.parse
-    [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://h:4317?x=1")]
-  require "query endpoint warning"
-    (hasWarning badQuery.warnings .invalidEndpoint "OTEL_EXPORTER_OTLP_ENDPOINT")
-  let badUser := Otel.Grpc.Config.parse
-    [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://user@h:4317")]
-  require "userinfo endpoint warning"
-    (hasWarning badUser.warnings .invalidEndpoint "OTEL_EXPORTER_OTLP_ENDPOINT")
-  let badScheme := Otel.Grpc.Config.parse
-    [("OTEL_EXPORTER_OTLP_ENDPOINT", "ftp://h:4317")]
-  require "scheme endpoint warning"
-    (hasWarning badScheme.warnings .invalidEndpoint "OTEL_EXPORTER_OTLP_ENDPOINT")
+  requireClientConfigureError
+    [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://h:4317/v1/traces")
+    , ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc") ]
+    "invalid endpoint"
+  requireClientConfigureError
+    [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://h:4317?x=1")
+    , ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc") ]
+    "invalid endpoint"
+  requireClientConfigureError
+    [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://user@h:4317")
+    , ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc") ]
+    "invalid endpoint"
+  requireClientConfigureError
+    [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "ftp://h:4317")
+    , ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc") ]
+    "invalid endpoint"
 
-  let endpointOverride := Otel.Grpc.Config.parse
+  let endpointOverride := Otel.Config.parse
     [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://a:4317")
+    , ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
     , ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://b:4318")
     , ("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://c:4319") ]
   requireEndpoint "traces override" endpointOverride.config.traces "b" 4318 .cleartext
   requireEndpoint "logs inherit generic" endpointOverride.config.logs "a" 4317 .cleartext
   requireEndpoint "metrics override" endpointOverride.config.metrics "c" 4319 .cleartext
 
-  let defaultEndpoint := Otel.Grpc.Config.parse
+  let defaultEndpoint := Otel.Config.parse
     [ ("OTEL_TRACES_EXPORTER", "otlp")
+    , ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
     , ("OTEL_LOGS_EXPORTER", "none")
     , ("OTEL_METRICS_EXPORTER", "none") ]
   require "explicit otlp without endpoint enabled" defaultEndpoint.config.traces.enabled
   requireEndpoint "default endpoint" defaultEndpoint.config.traces "localhost" 4317 .cleartext
   require "explicit none disables logs" (!defaultEndpoint.config.logs.enabled)
 
-  let noneConflict := Otel.Grpc.Config.parse
+  let noneConflict := Otel.Config.parse
     [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://h:4317")
     , ("OTEL_TRACES_EXPORTER", "none,otlp") ]
   require "none conflict disables traces" (!noneConflict.config.traces.enabled)
   require "warning none conflict"
     (hasWarning noneConflict.warnings .conflictingExporterNone "OTEL_TRACES_EXPORTER")
 
-  let unknownExporter := Otel.Grpc.Config.parse
+  let unknownExporter := Otel.Config.parse
     [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://h:4317")
     , ("OTEL_TRACES_EXPORTER", "zipkin") ]
   require "unknown exporter disables traces" (!unknownExporter.config.traces.enabled)
   require "warning unknown exporter"
     (hasWarning unknownExporter.warnings .unsupportedExporter "OTEL_TRACES_EXPORTER")
 
-  let sdkDisabled := Otel.Grpc.Config.parse
+  let sdkDisabled := Otel.Config.parse
     [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://h:4317")
     , ("OTEL_SDK_DISABLED", "true") ]
   require "sdk disabled" (sdkDisabled.config.sdkDisabled &&
     !sdkDisabled.config.traces.enabled && !sdkDisabled.config.logs.enabled)
-  let sdkBad := Otel.Grpc.Config.parse
+  let sdkBad := Otel.Config.parse
     [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://h:4317")
     , ("OTEL_SDK_DISABLED", "yes") ]
   require "invalid sdk bool falls back false" (!sdkBad.config.sdkDisabled &&
@@ -609,29 +647,31 @@ private def rowConfig : IO Unit := do
   require "warning invalid bool"
     (hasWarning sdkBad.warnings .invalidBool "OTEL_SDK_DISABLED")
 
-  let tlsFields := Otel.Grpc.Config.parse
+  let tlsFields := parseConfig
     [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector:4317")
+    , ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
     , ("OTEL_EXPORTER_OTLP_CERTIFICATE", "/ca.pem")
     , ("OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE", "/client.pem")
     , ("OTEL_EXPORTER_OTLP_CLIENT_KEY", "/key.pem")
     , ("OTEL_EXPORTER_OTLP_TLS_SERVER_NAME", "collector.example")
     , ("OTEL_EXPORTER_OTLP_TRACES_TLS_SERVER_NAME", "traces.example") ]
-  requireEq "tls generic ca" tlsFields.config.logs.tls.certificate (some "/ca.pem")
+  requireEq "tls generic ca" tlsFields.logs.certificate (some "/ca.pem")
   requireEq "tls generic cert"
-    tlsFields.config.logs.tls.clientCertificate (some "/client.pem")
-  requireEq "tls generic key" tlsFields.config.logs.tls.clientKey (some "/key.pem")
+    tlsFields.logs.clientCertificate (some "/client.pem")
+  requireEq "tls generic key" tlsFields.logs.clientKey (some "/key.pem")
   requireEq "tls generic server name"
-    tlsFields.config.logs.tls.serverName (some "collector.example")
+    tlsFields.logs.serverName (some "collector.example")
   requireEq "tls traces server name override"
-    tlsFields.config.traces.tls.serverName (some "traces.example")
+    tlsFields.traces.serverName (some "traces.example")
   requireEq "tls traces key inherited"
-    tlsFields.config.traces.tls.clientKey (some "/key.pem")
+    tlsFields.traces.clientKey (some "/key.pem")
 
-  let _ ← Otel.Grpc.Config.fromEnvironment
+  let _ ← Otel.Config.fromEnvironment
 
   -- Configure refusals.
   let noSignals := parseConfig
     [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:9")
+    , ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
     , ("OTEL_TRACES_EXPORTER", "none")
     , ("OTEL_LOGS_EXPORTER", "none")
     , ("OTEL_METRICS_EXPORTER", "none") ]
@@ -642,7 +682,8 @@ private def rowConfig : IO Unit := do
   | .error error => checkConfigureError error "no enabled OTLP/gRPC signal"
 
   let mismatch := parseConfig
-    [ ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://127.0.0.1:4317")
+    [ ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
+    , ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://127.0.0.1:4317")
     , ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "http://127.0.0.1:4318")
     , ("OTEL_TRACES_EXPORTER", "otlp")
     , ("OTEL_LOGS_EXPORTER", "otlp")
@@ -672,7 +713,8 @@ private def rowConfig : IO Unit := do
   | .error error => checkConfigureError error "invalid TLS configuration"
 
   let valid := parseConfig
-    [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:9")]
+    [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:9")
+    , ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc") ]
   match ← Client.new valid with
   | .error error => throw (IO.userError s!"valid Client.new refused: {reprStr error}")
   | .ok client =>
@@ -683,7 +725,7 @@ private def rowConfig : IO Unit := do
           (Otel.Grpc.tracesExporter client disabled) "signal is disabled"
 
         let unsupported := { valid with
-          traces := { valid.traces with protocol := "http/json" } }
+          traces := { valid.traces with protocol := .httpJson } }
         requireConfigureExporter
           (Otel.Grpc.tracesExporter client unsupported)
           "unsupported protocol 'http/json' (supported: grpc)"
@@ -693,10 +735,8 @@ private def rowConfig : IO Unit := do
         requireConfigureExporter
           (Otel.Grpc.tracesExporter client missingEndpoint) "missing endpoint"
 
-        let otherEndpoint : Otel.Grpc.Endpoint :=
-          { host := "127.0.0.1", port := 10, security := .cleartext }
         let endpointDiffers := { valid with
-          traces := { valid.traces with endpoint := some otherEndpoint } }
+          traces := { valid.traces with endpoint := some "http://127.0.0.1:10" } }
         requireConfigureExporter
           (Otel.Grpc.tracesExporter client endpointDiffers)
           "endpoint differs from shared channel"
@@ -716,10 +756,8 @@ private def rowConfig : IO Unit := do
   | .error error => throw (IO.userError s!"TLS Client.new refused: {reprStr error}")
   | .ok client =>
       try
-        let badServer : Otel.Grpc.TlsSettings := { tlsGood.traces.tls with
-          serverName := some "bad name" }
         let badTls := { tlsGood with
-          traces := { tlsGood.traces with tls := badServer } }
+          traces := { tlsGood.traces with serverName := some "bad name" } }
         requireConfigureExporter
           (Otel.Grpc.tracesExporter client badTls)
           "invalid TLS configuration"
@@ -794,6 +832,48 @@ private def rowExport : IO Unit := withPeer fun peer => do
       "otlp/grpc traces export failed: client closed"
   finally
     let _ ← Client.close client
+
+private def rowBackend : IO Unit := withPeer fun peer => do
+  let config := parseConfig (peerEnv peer.addr
+    [("OTEL_EXPORTER_OTLP_HEADERS", "x-backend=1")])
+  let backend ←
+    match Otel.Otlp.backends.find? (fun backend => backend.protocols.contains .grpc) with
+    | some backend => pure backend
+    | none => throw (IO.userError "Otel.Otlp.backends has no gRPC backend")
+  requireEq "grpc backend name" backend.name "otlp-grpc"
+  requireEq "grpc backend protocols" backend.protocols [.grpc]
+  let session ←
+    match ← backend.start config with
+    | .error error => throw (IO.userError s!"gRPC backend start refused: {reprStr error}")
+    | .ok session => pure session
+  try
+    let tracesExporter ←
+      match session.tracesExporter config with
+      | .ok exporter => pure exporter
+      | .error error => throw (IO.userError s!"backend tracesExporter refused: {reprStr error}")
+    let logsExporter ←
+      match session.logsExporter config with
+      | .ok exporter => pure exporter
+      | .error error => throw (IO.userError s!"backend logsExporter refused: {reprStr error}")
+    let metricsExporter ←
+      match session.metricsExporter config with
+      | .ok exporter => pure exporter
+      | .error error => throw (IO.userError s!"backend metricsExporter refused: {reprStr error}")
+    match ← tracesExporter.export [sampleSpan "backend-span"] with
+    | .ok () => pure ()
+    | .error error => throw (IO.userError s!"backend traces export failed: {reprStr error}")
+    match ← logsExporter.export [sampleLog "backend-log"] with
+    | .ok () => pure ()
+    | .error error => throw (IO.userError s!"backend logs export failed: {reprStr error}")
+    match ← metricsExporter.export [sampleMetric "backend-metric"] with
+    | .ok () => pure ()
+    | .error error => throw (IO.userError s!"backend metrics export failed: {reprStr error}")
+    let state ← controlState peer.addr
+    requireEq "backend reused connection count" state.connections 1
+    requireEq "backend stream count" state.streams 3
+  finally
+    session.shutdown
+    session.shutdown
 
 private def rowError : IO Unit := withPeer fun peer => do
   let unavailableConfig := parseConfig (tracesOnly peer.addr
@@ -896,6 +976,7 @@ private def rowTls : IO Unit := withTlsPeer fun peer => do
   require "TLS peer did not report a CA file" (!peer.ca.isEmpty)
   let config := parseConfig
     [ ("OTEL_EXPORTER_OTLP_ENDPOINT", s!"https://{peer.addr}")
+    , ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
     , ("OTEL_EXPORTER_OTLP_CERTIFICATE", peer.ca)
     , ("OTEL_TRACES_EXPORTER", "otlp")
     , ("OTEL_LOGS_EXPORTER", "none")
@@ -903,10 +984,12 @@ private def rowTls : IO Unit := withTlsPeer fun peer => do
   require "TLS traces signal enabled" config.traces.enabled
   match config.traces.endpoint with
   | none => throw (IO.userError "TLS endpoint missing")
-  | some endpoint => requireEq "TLS endpoint security" endpoint.security .tls
+  | some raw =>
+      match Otel.Grpc.Endpoint.parse raw with
+      | .ok endpoint => requireEq "TLS endpoint security" endpoint.security .tls
+      | .error detail => throw (IO.userError s!"TLS endpoint invalid: {detail}")
   let badServerConfig := { config with
-    traces := { config.traces with
-      tls := { config.traces.tls with serverName := some "bad name" } } }
+    traces := { config.traces with serverName := some "bad name" } }
   match ← Client.new badServerConfig with
   | .ok badClient => do
       let _ ← Client.close badClient
@@ -929,8 +1012,7 @@ private def rowTls : IO Unit := withTlsPeer fun peer => do
     | .error error => throw (IO.userError s!"TLS export failed: {reprStr error}")
     requireConfigureExporter
       (Otel.Grpc.tracesExporter client { config with
-        traces := { config.traces with
-          tls := { config.traces.tls with serverName := some "bad name" } } })
+        traces := { config.traces with serverName := some "bad name" } })
       "invalid TLS configuration"
   finally
     let _ ← Client.close client
@@ -959,6 +1041,7 @@ def main : IO UInt32 := do
     if !ok then failures.modify (· + 1)
   report "CONFIG1" rowConfig
   report "EXPORT1" rowExport
+  report "BACKEND1" rowBackend
   report "ERROR1" rowError
   report "DEADLINE1" rowDeadline
   report "CANCEL1" rowCancel

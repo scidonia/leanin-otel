@@ -20,14 +20,13 @@ open Otel.Export.Backend
 def backend (transport : Transport := defaultTransport) : OtlpBackend :=
   { name := "otlp-http"
     protocols := [.httpJson, .httpProtobuf]
-    start := fun _ =>
-      Except.ok
+    start := fun _ => pure (Except.ok
         { tracesExporter := fun config =>
             Otel.Export.OtlpHttp.tracesExporter config transport
           logsExporter := fun config =>
             Otel.Export.OtlpHttp.logsExporter config transport
           metricsExporter := fun config =>
             Otel.Export.OtlpHttp.metricsExporter config transport
-          shutdown := pure () } }
+          shutdown := pure () }) }
 
 end Otel.Export.OtlpHttpBackend

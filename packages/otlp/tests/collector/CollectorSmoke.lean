@@ -1,13 +1,13 @@
+import Otel.Config
 import Otel.Export
 import Otel.Grpc.Client
-import Otel.Grpc.Config
 import Otel.Grpc.Exporter
 
 /-!
 Loopback smoke check for the optional OTLP/gRPC exporters against a real collector.
 
 The executable reads `OTEL_EXPORTER_OTLP_ENDPOINT` (and `OTEL_EXPORTER_OTLP_PROTOCOL`) from the
-environment, builds the package-local gRPC configuration, constructs one `Client` and the three
+environment, parses the shared configuration for the gRPC protocol, constructs one `Client` and the three
 signal exporters, exports one span, one log and one metric each carrying a unique marker name,
 and prints `PASS COLLECTOR1` only when all three exports return `ok ()`, otherwise
 `FAIL COLLECTOR1: <detail>` and exits nonzero.
@@ -67,7 +67,7 @@ private def run : IO Unit := do
     match ← IO.getEnv "OTEL_EXPORTER_OTLP_PROTOCOL" with
     | some value => pure value.trimAscii.toString
     | none => pure "grpc"
-  let parsed := Otel.Grpc.Config.parse
+  let parsed := Otel.Config.parse
     [ ("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
     , ("OTEL_EXPORTER_OTLP_PROTOCOL", protocol) ]
   let config := parsed.config

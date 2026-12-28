@@ -2,19 +2,19 @@ import Lake
 open Lake DSL
 
 /-!
-The optional `leanin-otel-grpc` package: OTLP/gRPC exporters for traces, logs and metrics for
-LeanIn pinned to the published `leanin-grpc` `v0.2.1` release and its released dependency tags.
-It requires the root `leanin-otel` package by path for `Otel.Otlp.Protobuf` and `Otel.Export`,
-and is not required by the root `leanin-otel` package or `packages/api`.
+The optional `leanin-otel-otlp` package: OTLP exporters for traces, logs and metrics over the
+shared `Otel.Config` and the transport-neutral `Otel.Export.Backend` seam. It requires the root
+`leanin-otel` package by path and the pinned transport/protobuf dependencies, and is not required
+by the root `leanin-otel` package or `packages/api`.
 -/
 
-package «leanin-otel-grpc» where
+package «leanin-otel-otlp» where
   version := v!"0.1.0"
   license := "Apache-2.0"
   fixedToolchain := true
   leanOptions := #[⟨`warningAsError, true⟩]
 
-/-- The root SDK package, supplying the OTLP protobuf encoders and export interfaces. -/
+/-- The root SDK package, supplying shared configuration, export interfaces and JSON encoders. -/
 require «leanin-otel» from "../.."
 
 /-- The gRPC client package, pinned to the published `v0.2.1` release tag. -/
@@ -35,12 +35,17 @@ require sc_tls from git "https://github.com/scidonia/sc-tls-lean.git" @ "v0.9.0"
 /-- Protobuf wire encoding and generated message support, pinned to `v0.4.0`. -/
 require protobuf from git "https://github.com/Lean-zh/protobuf.git" @ "v0.4.0"
 
-/-- The package-local OTLP/gRPC configuration and exporter modules over the root SDK encoders. -/
+/-- The OTLP/gRPC exporters and the package backend list over the shared SDK seam. -/
 @[default_target]
-lean_lib OtelGrpc where
+lean_lib OtelOtlp where
   srcDir := "."
-  roots := #[`Otel.Grpc.Config, `Otel.Grpc.Client, `Otel.Grpc.Exporter]
-  globs := #[.one `Otel.Grpc.Config, .one `Otel.Grpc.Client, .one `Otel.Grpc.Exporter]
+  globs := #[
+    .one `Otel.Grpc.Endpoint,
+    .one `Otel.Grpc.Client,
+    .one `Otel.Grpc.Exporter,
+    .one `Otel.Grpc.Backend,
+    .one `Otel.Otlp.Backends
+  ]
 
 /-- The loopback cleartext h2c smoke executable. It links libuv and OpenSSL for LeanIn and the
 TLS bridge. -/
@@ -56,6 +61,12 @@ deadlines, cancellation, and empty-response cases. -/
 lean_exe «grpc-otlp-smoke» where
   root := `OtlpGrpcSmoke
   srcDir := "tests/otlp"
+  moreLinkArgs := #["-luv", "-lssl", "-lcrypto"]
+
+/-- The loopback behavior contract executable for the shared-config gRPC backend seam. -/
+lean_exe «grpc-s1-contract» where
+  root := `S1Grpc
+  srcDir := "tests/scenarios"
   moreLinkArgs := #["-luv", "-lssl", "-lcrypto"]
 
 /-- The loopback real-collector smoke executable, invoked explicitly with the collector script. -/

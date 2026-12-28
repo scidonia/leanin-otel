@@ -1,6 +1,7 @@
 
+import Otel.Config
 import Otel.Export
-import Otel.Grpc.Config
+import Otel.Grpc.Endpoint
 import Grpc
 import GrpcLeanin.Error
 import GrpcLeanin.Channel
@@ -108,26 +109,26 @@ private def closeExceptionError (detail : String) : ExportError :=
     message := s!"otlp/grpc close failed: {detail}"
     details := detail }
 
-/-- Convert package TLS settings into `Http.Client.TlsConfig`, or report why they are invalid. -/
-def Internal.validateTlsConfig (tls : TlsSettings) :
-    Except String Http.Client.TlsConfig := do
-  match tls.clientCertificate, tls.clientKey with
-  | some _, none => throw "client certificate requires a client key"
-  | none, some _ => throw "client key requires a client certificate"
-  | _, _ => pure ()
-  match tls.serverName with
-  | some name =>
-      if !Http.Client.TlsConfig.validServerName name then
-        throw s!"invalid TLS server name '{name}'"
-  | none => pure ()
-  let clientIdentity :=
-    match tls.clientCertificate, tls.clientKey with
-    | some cert, some key => some { certFile := cert, keyFile := key }
-    | _, _ => none
-  pure {
-    verification := { caFile := tls.certificate }
-    clientIdentity := clientIdentity
-    serverName := tls.serverName }
+private def parseEndpointString (raw : String) : Except ExportError Endpoint :=
+  match Endpoint.parse raw with
+  | .ok endpoint => pure endpoint
+  | .error detail => throw (configureError "client" s!"invalid endpoint '{raw}': {detail}")
+
+private def resolveEndpoint (signal : SignalConfig) : Except ExportError Endpoint := do
+  match signal.endpoint with
+  | some raw => parseEndpointString raw
+  | none => throw (configureError "client" "missing endpoint")
+
+private def tlsFields (signal : SignalConfig) :
+    Option String × Option String × Option String × Option String :=
+  (signal.certificate, signal.clientCertificate, signal.clientKey, signal.serverName)
+
+private def validateSignalTls (signal : SignalConfig) : Except ExportError Http.Client.TlsConfig :=
+  match validateTlsConfig signal.certificate signal.clientCertificate signal.clientKey
+      signal.serverName with
+  | .ok tlsConfig => pure tlsConfig
+  | .error detail =>
+      throw (configureError "client" s!"invalid TLS configuration: {detail}")
 
 private structure SharedTransport where
   endpoint : Endpoint
@@ -137,29 +138,20 @@ private def resolveSharedTransport (config : Config) :
     Except ExportError SharedTransport := do
   let enabled : List (String × SignalConfig) :=
     [("traces", config.traces), ("logs", config.logs), ("metrics", config.metrics)]
-      |>.filter (fun (_, signal) => signal.enabled)
+      |>.filter (fun (_, signal) => signal.enabled && signal.protocol == .grpc)
   match enabled with
   | [] =>
       throw (configureError "client" "no enabled OTLP/gRPC signal")
   | (_, first) :: rest =>
-      let endpoint ←
-        match first.endpoint with
-        | some endpoint => pure endpoint
-        | none => throw (configureError "client" "missing endpoint")
+      let endpoint ← resolveEndpoint first
       for (_, signal) in rest do
-        match signal.endpoint with
-        | none => throw (configureError "client" "missing endpoint")
-        | some other =>
-            if other != endpoint then
-              throw (configureError "client" "endpoint mismatch across enabled signals")
+        let other ← resolveEndpoint signal
+        if other != endpoint then
+          throw (configureError "client" "endpoint mismatch across enabled signals")
       if endpoint.security == .tls then
-        let tlsConfig ←
-          match Internal.validateTlsConfig first.tls with
-          | .ok tlsConfig => pure tlsConfig
-          | .error detail =>
-              throw (configureError "client" s!"invalid TLS configuration: {detail}")
+        let tlsConfig ← validateSignalTls first
         for (_, signal) in rest do
-          if signal.tls != first.tls then
+          if tlsFields signal != tlsFields first then
             throw (configureError "client" "endpoint mismatch across enabled signals")
         pure { endpoint := endpoint, tlsConfig := tlsConfig }
       else
@@ -364,7 +356,7 @@ def authority (client : Client) : String := (clientImpl client).endpoint.authori
 def security (client : Client) : Security := (clientImpl client).endpoint.security
 
 /-- Create a client and its single reused channel, or refuse configuration with a structured error. -/
-def new (config : Config) : IO (Except ExportError Client) := do
+def new (config : Otel.Config) : IO (Except ExportError Client) := do
   match resolveSharedTransport config with
   | .error error => pure (.error error)
   | .ok transport =>

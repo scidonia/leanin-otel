@@ -168,7 +168,7 @@ private def BackendRegistry.acquire (registry : BackendRegistry) (index : Nat)
   match entries.find? (fun entry => entry.1 == index) with
   | some (_, result) => pure result
   | none =>
-      let result := backend.start config
+      let result ← backend.start config
       registry.results.modify (fun entries => entries ++ [(index, result)])
       pure result
 
