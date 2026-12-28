@@ -47,21 +47,26 @@ lean_exe «sink-smoke» where
   root := `SinkSmoke
   srcDir := "tests"
 
-/-- The package test driver: runs the encoder smoke executable, then the sink smoke executable. -/
+/-- The package test driver: runs the encoder smoke executable, then the sink smoke executable,
+then the package isolation check. -/
 @[test_driver]
 script test (args) do
   let lake ← IO.appPath
-  let runExe (name : String) : IO UInt32 := do
+  let run (cmd : String) (extraArgs : Array String) : IO UInt32 := do
     let child ← IO.Process.spawn {
-      cmd := lake.toString
-      args := #["exe", name] ++ args.toArray
+      cmd := cmd
+      args := extraArgs
       cwd := some __dir__
       env := #[("LEAN_PATH", none), ("LEAN_SRC_PATH", none), ("LAKE", none), ("LAKE_HOME", none),
         ("LAKE_PKG_URL_MAP", none), ("ELAN_TOOLCHAIN", none)]
     }
     child.wait
-  let first ← runExe "encode-smoke"
+  let first ← run lake.toString (#["exe", "encode-smoke"] ++ args.toArray)
   if first != 0 then
     pure first
   else
-    runExe "sink-smoke"
+    let second ← run lake.toString (#["exe", "sink-smoke"] ++ args.toArray)
+    if second != 0 then
+      pure second
+    else
+      run "python3" #["tests/check_isolation.py"]
