@@ -5,6 +5,7 @@ public import Otel.Data
 public import Otel.Clock
 public import Otel.TraceContext
 public import Otel.Queue
+public import Otel.Sink
 
 public section
 
@@ -87,6 +88,7 @@ structure LoggerTarget where
   resource : Resource
   clock : Clock
   queue : Option (ExportQueue LogRecord)
+  sinks : List LogSink := []
 
 /-- A logger bound to an instrumentation scope, resource, clock and optional export queue.
 
@@ -99,6 +101,7 @@ structure Logger where
   resource : Resource
   clock : Clock
   queue : Option (ExportQueue LogRecord)
+  sinks : List LogSink := []
   /-- Optional dynamic resolver consulted before the queue check. -/
   resolve : Option (IO (Option LoggerTarget)) := none
 
@@ -116,12 +119,13 @@ private def resolveTarget (logger : Logger) : IO (Option LoggerTarget) := do
         { scope := logger.scope
           resource := logger.resource
           clock := logger.clock
-          queue := logger.queue })
+          queue := logger.queue
+          sinks := logger.sinks })
 
-private def logWithQueue (scope : Scope) (resource : Resource) (clock : Clock)
-    (queue : ExportQueue LogRecord) (severity : Severity) (body : Value)
-    (attributes : Attributes) (timeUnixNano : Option Nat)
-    (observedTimeUnixNano : Option Nat) (spanContext : Option SpanContext) : IO Unit := do
+private def buildRecord (scope : Scope) (resource : Resource) (clock : Clock)
+    (severity : Severity) (body : Value) (attributes : Attributes)
+    (timeUnixNano : Option Nat) (observedTimeUnixNano : Option Nat)
+    (spanContext : Option SpanContext) : IO LogRecord := do
   let (time, observed) ←
     match timeUnixNano, observedTimeUnixNano with
     | some t, some o => pure (t, o)
@@ -134,7 +138,7 @@ private def logWithQueue (scope : Scope) (resource : Resource) (clock : Clock)
     | none, none => do
         let now ← clock.nowUnixNanos
         pure (now, now)
-  let record : LogRecord :=
+  pure
     { timeUnixNano := time
       observedTimeUnixNano := observed
       severityNumber := severity.number
@@ -144,35 +148,111 @@ private def logWithQueue (scope : Scope) (resource : Resource) (clock : Clock)
       spanContext := spanContext
       resource := resource
       scope := scope }
+
+private def logWithQueue (scope : Scope) (resource : Resource) (clock : Clock)
+    (queue : ExportQueue LogRecord) (severity : Severity) (body : Value)
+    (attributes : Attributes) (timeUnixNano : Option Nat)
+    (observedTimeUnixNano : Option Nat) (spanContext : Option SpanContext) : IO Unit := do
+  let record ← buildRecord scope resource clock severity body attributes
+    timeUnixNano observedTimeUnixNano spanContext
   let _ ← queue.enqueue record
   pure ()
 
-/-- Record a log entry and enqueue it without waiting for export; a noop logger does nothing.
+private def dispatchRecord (target : LoggerTarget) (severity : Severity) (body : Value)
+    (attributes : Attributes) (timeUnixNano : Option Nat)
+    (observedTimeUnixNano : Option Nat) (spanContext : Option SpanContext)
+    (sync : Bool) : IO Unit := do
+  if !target.sinks.isEmpty then
+    let accepted := target.sinks.filter (fun sink => sink.accepts severity.number)
+    if accepted.isEmpty then
+      pure ()
+    else
+      let record ← buildRecord target.scope target.resource target.clock severity body attributes
+        timeUnixNano observedTimeUnixNano spanContext
+      for sink in accepted do
+        try
+          if sync then sink.submitSync record else sink.submit record
+        catch _ => pure ()
+  else
+    match target.queue with
+    | some queue =>
+        logWithQueue target.scope target.resource target.clock queue severity body attributes
+          timeUnixNano observedTimeUnixNano spanContext
+    | none => pure ()
+
+/-- Record a log entry without waiting for export; a noop logger does nothing.
 
 A dynamic handle resolves the current logger first; when the resolution is `none` the call
-returns before reading the clock, formatting the severity or constructing a log record. An
-explicit handle uses its own queue, so a logger with `queue := none` performs no work. -/
+returns before reading the clock, formatting the severity or constructing a log record. When the
+resolved target has configured sinks, accepted sinks are filtered by severity number before the
+clock is read, one record is built once and fanned out to each accepted sink in configured order,
+and a failing sink does not prevent later sinks from receiving it. With no configured sinks the
+legacy export queue path enqueues the record, so a logger with `queue := none` performs no work. -/
 def log (logger : Logger) (severity : Severity) (body : Value)
     (attributes : Attributes := [])
     (timeUnixNano : Option Nat := none)
     (observedTimeUnixNano : Option Nat := none)
     (spanContext : Option SpanContext := none) : IO Unit := do
-  match logger.resolve with
-  | some resolve =>
-      match ← resolve with
-      | some target =>
-          match target.queue with
-          | some queue =>
-              logWithQueue target.scope target.resource target.clock queue severity body
-                attributes timeUnixNano observedTimeUnixNano spanContext
-          | none => pure ()
-      | none => pure ()
-  | none =>
-      match logger.queue with
-      | some queue =>
-          logWithQueue logger.scope logger.resource logger.clock queue severity body
-            attributes timeUnixNano observedTimeUnixNano spanContext
-      | none => pure ()
+  match ← resolveTarget logger with
+  | some target =>
+      dispatchRecord target severity body attributes timeUnixNano observedTimeUnixNano
+        spanContext false
+  | none => pure ()
+
+/-- Record a log entry synchronously against configured sinks.
+
+Resolution, pre-filtering, record construction and error isolation match `Logger.log`, but each
+accepted sink receives the record through `submitSync`. With no configured sinks the legacy
+queue path enqueues the record as `Logger.log` does. -/
+def logSync (logger : Logger) (severity : Severity) (body : Value)
+    (attributes : Attributes := [])
+    (timeUnixNano : Option Nat := none)
+    (observedTimeUnixNano : Option Nat := none)
+    (spanContext : Option SpanContext := none) : IO Unit := do
+  match ← resolveTarget logger with
+  | some target =>
+      dispatchRecord target severity body attributes timeUnixNano observedTimeUnixNano
+        spanContext true
+  | none => pure ()
+
+/-- Flush every configured sink, or flush the legacy export queue when no sinks are configured. -/
+def flush (logger : Logger) : IO Unit := do
+  match ← resolveTarget logger with
+  | none => pure ()
+  | some target =>
+      if !target.sinks.isEmpty then
+        for sink in target.sinks do
+          try
+            sink.flush
+          catch _ => pure ()
+      else
+        match target.queue with
+        | some queue => queue.flush
+        | none => pure ()
+
+/-- Shut down every configured sink, or shut down the legacy export queue when no sinks are
+configured. Repeated calls are idempotent. -/
+def shutdown (logger : Logger) : IO Unit := do
+  match ← resolveTarget logger with
+  | none => pure ()
+  | some target =>
+      if !target.sinks.isEmpty then
+        for sink in target.sinks do
+          try
+            sink.shutdown
+          catch _ => pure ()
+      else
+        match target.queue with
+        | some queue => queue.shutdown
+        | none => pure ()
+
+/-- Snapshot each configured sink's name and statistics in configured order. -/
+def sinkStats (logger : Logger) : IO (List (String × SinkStats)) := do
+  match ← resolveTarget logger with
+  | none => pure []
+  | some target =>
+      target.sinks.mapM (fun sink => do
+        pure (sink.name, ← sink.stats))
 
 /-- Create a dynamic logger whose log calls resolve the active logger on each call.
 
@@ -216,11 +296,12 @@ def error (logger : Logger) (body : Value) (attributes : Attributes := [])
     (spanContext : Option SpanContext := none) : IO Unit :=
   Logger.log logger .error body attributes timeUnixNano observedTimeUnixNano spanContext
 
-/-- Log at `SEVERITY_NUMBER_FATAL` (21). -/
+/-- Log at `SEVERITY_NUMBER_FATAL` (21), delivering synchronously to configured sinks and through
+the legacy queue when no sinks are configured. -/
 def fatal (logger : Logger) (body : Value) (attributes : Attributes := [])
     (timeUnixNano : Option Nat := none) (observedTimeUnixNano : Option Nat := none)
     (spanContext : Option SpanContext := none) : IO Unit :=
-  Logger.log logger .fatal body attributes timeUnixNano observedTimeUnixNano spanContext
+  Logger.logSync logger .fatal body attributes timeUnixNano observedTimeUnixNano spanContext
 
 end Logger
 

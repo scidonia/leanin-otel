@@ -2,6 +2,7 @@ module
 
 public import Otel.Value
 public import Otel.Conventions
+public import Otel.Log
 
 public section
 
@@ -91,6 +92,29 @@ structure FileConfig where
   maxSegments : Nat := 5
   deriving Repr, BEq, Inhabited
 
+/-- A built-in programmatic log sink kind. -/
+inductive LogSinkKind where
+  | stdout
+  | stderr
+  | file
+  | otlp
+  deriving Repr, BEq, Inhabited
+
+/-- Programmatic configuration for one built-in log sink.
+
+`format` left as `none` selects the kind's default (`.pretty` for stdout/stderr, `.flat` for
+file, `.otlp` for OTLP). `file` with an empty path falls back to `Config.file`; `otlp` whose
+endpoint is absent or empty falls back to `Config.logs` with the signal enabled. -/
+structure LogSinkConfig where
+  kind : LogSinkKind
+  enabled : Bool := true
+  minSeverity : Severity := .unspecified
+  format : Option ConsoleFormat := none
+  delivery : SinkDelivery := .async
+  file : FileConfig := {}
+  otlp : SignalConfig := {}
+  deriving Repr, BEq, Inhabited
+
 /-- The fully resolved environment configuration. -/
 structure Config where
   sdkDisabled : Bool := false
@@ -105,6 +129,7 @@ structure Config where
   file : FileConfig := {}
   serviceName : Option String := none
   resourceAttributes : Attributes := []
+  logSinks : List LogSinkConfig := []
   deriving Repr, BEq, Inhabited
 
 /-- The parsed configuration together with all collected warnings. -/
