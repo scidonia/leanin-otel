@@ -21,7 +21,9 @@ protocol-adapter telemetry contract. The 0.1 delivery remains in git history.
   the caller references made ambiguous by the new API `Otel.Telemetry` export (amendments
   revisions 4 and 5). U1 shares `README.md` and `AGENTS.md` to update the package count,
   dev-shell tool list, pin-file inventory, package guidance and gate claims for the third
-  `packages/grpc` package (amendments revisions 6 and 7).
+  `packages/grpc` package (amendments revisions 6 and 7). L1 and T1 also share
+  `packages/api/lakefile.lean` to register `Otel.Sink` and `Otel.Observer` (amendment
+  revision 8).
 - **Late binding without abandoning explicit handles.** The API package provides inert defaults
   and an explicit optional global/current telemetry slot that `Otel.Install` can populate at
   startup. Explicit handles remain the deterministic path for tests and embedding and override
@@ -278,6 +280,71 @@ gate `nix develop -c lake build && nix develop -c lake test`.
           "basis": "shared-surface"
         }
       ]
+    },
+    {
+      "revision": 8,
+      "source": "#proposal",
+      "reason": "L1 adds API Otel.Sink and T1 adds API Otel.Observer; both must register their new modules in the shared API lakefile globs",
+      "changes": [
+        {
+          "item": "L1",
+          "field": "ownedPaths",
+          "kind": "ownership",
+          "from": [
+            "packages/api/Otel/Log.lean",
+            "packages/api/Otel/Sink.lean",
+            "Otel/Log",
+            "Otel/Config.lean",
+            "Otel/Install.lean",
+            "Otel/Export/Console.lean",
+            "Otel/Export/File.lean",
+            "test/OtelTest/Log.lean",
+            "test/OtelTest/Console.lean",
+            "test/OtelTest/File.lean",
+            "test/OtelTest/Install.lean",
+            "test/OtelTest.lean",
+            "README.md"
+          ],
+          "to": [
+            "packages/api/Otel/Log.lean",
+            "packages/api/Otel/Sink.lean",
+            "packages/api/lakefile.lean",
+            "Otel/Log",
+            "Otel/Config.lean",
+            "Otel/Install.lean",
+            "Otel/Export/Console.lean",
+            "Otel/Export/File.lean",
+            "test/OtelTest/Log.lean",
+            "test/OtelTest/Console.lean",
+            "test/OtelTest/File.lean",
+            "test/OtelTest/Install.lean",
+            "test/OtelTest.lean",
+            "README.md"
+          ],
+          "basis": "shared-surface"
+        },
+        {
+          "item": "T1",
+          "field": "ownedPaths",
+          "kind": "ownership",
+          "from": [
+            "packages/api/Otel/Observer.lean",
+            "packages/api/Otel.lean",
+            "test/OtelTest/Observer.lean",
+            "test/OtelTest.lean",
+            "README.md"
+          ],
+          "to": [
+            "packages/api/Otel/Observer.lean",
+            "packages/api/Otel.lean",
+            "packages/api/lakefile.lean",
+            "test/OtelTest/Observer.lean",
+            "test/OtelTest.lean",
+            "README.md"
+          ],
+          "basis": "shared-surface"
+        }
+      ]
     }
   ],
   "collector": "dag/otel-0.2",
@@ -432,7 +499,8 @@ gate `nix develop -c lake build && nix develop -c lake test`.
       "ownedPaths": [
         "packages/api/Otel/Log.lean",
         "packages/api/Otel/Sink.lean",
-        "Otel/Log/",
+        "packages/api/lakefile.lean",
+        "Otel/Log",
         "Otel/Config.lean",
         "Otel/Install.lean",
         "Otel/Export/Console.lean",
@@ -569,6 +637,7 @@ gate `nix develop -c lake build && nix develop -c lake test`.
       "ownedPaths": [
         "packages/api/Otel/Observer.lean",
         "packages/api/Otel.lean",
+        "packages/api/lakefile.lean",
         "test/OtelTest/Observer.lean",
         "test/OtelTest.lean",
         "README.md"
