@@ -1,0 +1,574 @@
+# leanin-otel
+
+`leanin-otel` is a Lean 4 package that provides OpenTelemetry traces, logs and metrics for
+LeanIn programs. It includes:
+
+- an immutable telemetry model (`Otel.Value`, `Otel.Attributes`, `Otel.TraceContext`,
+  `Otel.Data`, `Otel.Conventions`);
+- OTLP/JSON encoders (`Otel.Otlp`, `Otel.Json`) and OTLP/JSON-over-HTTP, console, flat-JSON
+  and rotating JSONL file exporters;
+- a bounded, background export queue with explicit `flush` and `shutdown`;
+- environment configuration and resource detection (`Otel.Config`, `Otel.Resource`);
+- tracer, logger and metrics SDKs (`Otel.Tracer`, `Otel.Span`, `Otel.Log`, `Otel.Metrics`);
+- a single installation entry point (`Otel`/`Otel.Install`) that turns configuration and a
+  resource into a `Telemetry` bundle;
+- LeanIn ambient-context integration (`Otel.LeanIn`): span combinators, W3C header
+  propagation helpers, pinned combinators and a service handler wrapper.
+
+The root module `Otel` publicly re-exports the full public API, including `Otel.Install` and
+`Otel.LeanIn`, so a consumer can `import Otel`.
+
+## Requirements and build
+
+- Lean 4.35.0, pinned in `lean-toolchain`.
+- The Nix dev shell in `flake.nix` supplies Lean 4.35.0 (for `x86_64-linux` and
+  `aarch64-linux`) together with `lake`, `git`, `coreutils`, `zstd` and `libuv`. Use the dev
+  shell rather than a host `lean`/`lake` installation.
+- The LeanIn dependency is pinned from Git at revision
+  `919801f4aae2acb81992d727fce05d5dc84fe33e` (LeanIn v0.35.0) in `lakefile.lean` and
+  `test/lakefile.toml`. `lake-manifest.json`, `test/lake-manifest.json` and `flake.lock` are
+  tracked.
+- The root library `Otel` is built with `warningAsError` enabled.
+
+Build the library and run the test package from the repository root (the `nix develop`
+commands bring their own toolchain environment):
+
+```bash
+nix develop -c lake build
+nix develop -c lake test
+```
+
+`lake test` forwards to the separate Lake package in `test/` through the root package's
+`test_driver`; see [Tests](#tests).
+
+## Installation and consumer wiring
+
+There is no published remote package assumed here; consume this checkout as a Lake path
+dependency. The test package uses the following `lakefile.toml` requirement entries (adjust
+the `leanin-otel` path to point at this checkout):
+
+```toml
+[[require]]
+name = "leanin-otel"
+path = ".."
+
+[[require]]
+name = "leanin"
+git = "https://github.com/scidonia/leanin"
+rev = "919801f4aae2acb81992d727fce05d5dc84fe33e"
+```
+
+Because `Otel` re-exports `Otel.LeanIn`, which imports LeanIn modules, consumers need the
+LeanIn requirement above alongside `leanin-otel`. In Lean source, import the root module:
+
+```lean
+import Otel
+```
+
+## Installing telemetry
+
+`Otel.Config.parse` parses an explicit `List (String × String)` of environment entries (a
+deterministic list, with duplicate keys resolving to the last occurrence) and returns a
+`ParseResult` containing `config : Config` and `warnings : List Warning`.
+`Otel.Config.fromEnvironment : IO ParseResult` reads only the recognized environment variable
+names from the process environment and passes them to `parse`.
+
+The four installation entry points in `Otel.Install` are:
+
+```lean
+def installWithResource (config : Config) (resource : Resource)
+    (options : Options := {}) : IO Telemetry
+
+def install (config : Config) (options : Options := {}) : IO Telemetry
+
+def installFromParseResult (parsed : ParseResult) (options : Options := {}) : IO Telemetry
+
+def installFromEnvironment (options : Options := {}) : IO Telemetry
+```
+
+- `installWithResource` uses the supplied `Resource` verbatim and has no parse warnings to
+  preserve.
+- `install` derives the resource with `Resource.build config options.processName` and has no
+  parse warnings to preserve.
+- `installFromParseResult` derives the resource with
+  `Resource.build parsed.config options.processName` and preserves `parsed.warnings` as
+  `InstallWarning.config` entries before any install warnings.
+- `installFromEnvironment` is a thin wrapper over `Config.fromEnvironment` followed by
+  `installFromParseResult`.
+
+`Options` carries injectable seams and defaults:
+
+| Field | Type | Default |
+| --- | --- | --- |
+| `clock` | `Clock` | `Clock.system` |
+| `transport` | `Export.Transport.Transport` | `Export.Transport.defaultTransport` |
+| `consoleWrite` | `String → IO Unit` | `IO.println` |
+| `errorReporter` | `ErrorReporter` | `defaultErrorReporter` (one line on stderr) |
+| `newTraceId` | `IO TraceId` | `TraceId.random` |
+| `newSpanId` | `IO SpanId` | `SpanId.random` |
+| `processName` | `Option String` | `none` |
+| `scopeName` | `String` | `"leanin-otel"` |
+| `scopeVersion` | `String` | `"0.1.0"` |
+| `warn` | `String → IO Unit` | prints `otel install warning: <message>` on stderr |
+
+`Telemetry` has the fields `tracer : Tracer`, `logger : Logger`, `meter : Meter`,
+`resource : Resource`, `scope : Scope`, `activeSignals : List Signal`,
+`warnings : List InstallWarning`, `isInert : Bool`, `flush : IO Unit` and
+`shutdown : IO Unit`. `activeSignals` lists the active signals in canonical order
+`[traces, logs, metrics]`; `isInert` is true exactly when `activeSignals` is empty.
+`flush` collects metrics and drains the active queues; `shutdown` stops the periodic metric
+worker, performs a final metric collection, drains all active queues and stops them. Both are
+bounded and repeatable; shutdown is idempotent and records produced afterwards are not
+exported.
+
+`InstallWarning` has these constructors, each with a single-line `message`:
+
+- `config (warning : Otel.Warning)` — a configuration warning preserved from parsing;
+- `sdkDisabled` — `OTEL_SDK_DISABLED=true`;
+- `noExporter (signals : List Signal)` — one grouped warning for all signals left inert;
+- `exporterRefused (signal : Signal) (error : ExportError)` — an exporter constructor refused
+  configuration;
+- `unsupportedProtocol (signal : Signal) (protocol : String)` — an OTLP exporter was requested
+  for an unsupported protocol.
+
+Warnings are returned in `Telemetry.warnings` and emitted once each through `Options.warn` in
+the same order: parse warnings first, then `sdkDisabled`, or per-signal
+`unsupportedProtocol`/`exporterRefused` in signal order, then one grouped `noExporter` warning
+for the inert signals. With `OTEL_SDK_DISABLED=true`, no exporters or queues are created and
+no `noExporter` warning is added.
+
+### Example: explicit API
+
+```lean
+import Otel
+
+open Otel
+
+def main : IO Unit := do
+  let parsed := Otel.Config.parse
+    [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318")
+    , ("OTEL_SERVICE_NAME", "orders")
+    ]
+  let bundle ← Otel.Install.installFromParseResult parsed
+
+  -- Explicit span handle: the parent is passed explicitly, and endSpan enqueues once.
+  let span ← bundle.tracer.startSpan "handle-request" (kind := .server)
+  span.recordAttribute "http.route" (Value.string "/orders")
+  span.setStatus { code := .ok }
+  span.endSpan
+
+  -- Explicit log correlation: pass Some span.context (logger does not read ambient context).
+  Logger.info bundle.logger (Value.string "order processed")
+    [("order.id", Value.string "42")] none none (some span.context)
+
+  -- Synchronous instruments; a counter adds integer or float increments with attributes.
+  let counter ← bundle.meter.counter "requests" { description := "requests handled" }
+  counter.addInt 1 [("route", Value.string "/orders")]
+
+  bundle.flush
+  bundle.shutdown
+```
+
+To read the process environment instead of an explicit list, call
+`Otel.Install.installFromEnvironment`. To supply a prebuilt resource, call
+`Otel.Install.installWithResource`.
+
+For LeanIn programs, `Otel.LeanIn` provides ambient `Task.Local` span combinators:
+
+```lean
+import Otel
+import LeanIn.Task.Basic
+
+open Otel
+
+def handleOrders (bundle : Otel.Install.Telemetry) : LeanIn.Task.Async Unit :=
+  Otel.LeanIn.inSpan bundle.tracer "handle-request" (fun _span => do
+    let ctx ← Otel.LeanIn.activeSpanContext
+    LeanIn.Task.Async.ofIO
+      (Logger.info bundle.logger (Value.string "order processed") [] none none ctx))
+```
+
+## Environment variables
+
+`Config.fromEnvironment` reads exactly the 34 variables listed below. `Config.parse` applies
+the same semantics to an explicit list. Most values are ASCII-whitespace-trimmed before use,
+and an empty (or whitespace-only) value is treated as unset except for `OTEL_FILE_PATH`
+(where empty means no file path and causes the file exporter to refuse). Invalid values
+produce a configuration warning and fall back as stated rather than being silently
+approximated.
+
+| Variable | Default | Semantics |
+| --- | --- | --- |
+| `OTEL_SDK_DISABLED` | `false` | Case-insensitive `true`/`false`; invalid nonempty value warns (`invalidBool`) and uses `false`. When true, installation creates no exporters or workers, returns inert handles, emits one `sdkDisabled` warning and no `noExporter` warning. |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/json` | Case-insensitive; only `http/json` is supported. Any other nonempty value (for example `http/protobuf` or `grpc`) warns (`unsupportedProtocol`) and removes the `otlp` exporter from every signal that inherits it; no approximation or fallback occurs. |
+| `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | inherits generic | Signal-specific override of the OTLP protocol for traces; same values and warning behavior. |
+| `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL` | inherits generic | Signal-specific override of the OTLP protocol for logs. |
+| `OTEL_EXPORTER_OTLP_METRICS_PROTOCOL` | inherits generic | Signal-specific override of the OTLP protocol for metrics. |
+| `OTEL_EXPORTER_OTLP_HEADERS` | empty | Comma-separated `key=value` OTLP request headers. Keys and values are trimmed and percent-decoded; empty entries are skipped; malformed entries or empty decoded keys warn (`invalidHeader`) and are ignored; duplicate keys resolve to the last entry. |
+| `OTEL_EXPORTER_OTLP_TRACES_HEADERS` | inherits generic | Signal-specific trace headers merged over the generic headers (signal-specific keys override generic keys). |
+| `OTEL_EXPORTER_OTLP_LOGS_HEADERS` | inherits generic | Signal-specific log headers merged over the generic headers. |
+| `OTEL_EXPORTER_OTLP_METRICS_HEADERS` | inherits generic | Signal-specific metric headers merged over the generic headers. |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | Generic OTLP request timeout in milliseconds (non-negative decimal integer; invalid warns `invalidDuration` and uses `10000`). `0` disables the timeout in the default transport. Used as the per-request timeout for OTLP/HTTP. |
+| `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT` | inherits generic | Trace-specific timeout in milliseconds; invalid warns and uses the resolved generic timeout. `0` disables the timeout. |
+| `OTEL_EXPORTER_OTLP_LOGS_TIMEOUT` | inherits generic | Log-specific timeout in milliseconds; same parsing and fallback. |
+| `OTEL_EXPORTER_OTLP_METRICS_TIMEOUT` | inherits generic | Metric-specific timeout in milliseconds; same parsing and fallback. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Nonempty generic OTLP endpoint: enables OTLP for all three signals by default, with `/v1/traces`, `/v1/logs` and `/v1/metrics` appended after stripping trailing slashes from the base. Present-but-empty counts as unset. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | unset | Nonempty trace-specific endpoint, used exactly as written (no path appended) and overrides the generic endpoint for traces; enables traces only unless other signals are configured. Present-but-empty counts as unset. |
+| `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | unset | Nonempty log-specific endpoint, used exactly as written; overrides the generic endpoint for logs and enables logs only unless other signals are configured. |
+| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | unset | Nonempty metric-specific endpoint, used exactly as written; overrides the generic endpoint for metrics and enables metrics only unless other signals are configured. |
+| `OTEL_TRACES_EXPORTER` | endpoint-gated `otlp` / none | Comma-separated, case-insensitive exporter list for traces: `none`, `otlp`, `console`, `flat`, `file`. Empty/unset defaults to `[otlp]` when the resolved trace endpoint is set, otherwise no exporter. An explicit list overrides the endpoint-gated default. Unknown tokens warn (`unsupportedExporter`) and are ignored. Duplicates are collapsed preserving first order. `none` alone yields no exporter and no warning; `none` combined with other tokens warns (`conflictingExporterNone`) and yields no exporter. `otlp` requires a resolved endpoint and `http/json` (missing endpoint warns `missingOtlpEndpoint` and removes it; unsupported protocol removes it). |
+| `OTEL_LOGS_EXPORTER` | endpoint-gated `otlp` / none | Same exporter-list semantics for logs. |
+| `OTEL_METRICS_EXPORTER` | endpoint-gated `otlp` / none | Same exporter-list semantics for metrics. |
+| `OTEL_BSP_MAX_QUEUE_SIZE` | `2048` | Positive integer capacity of each signal's pending export queue. Invalid (non-decimal or zero) warns (`invalidNumber`) and uses `2048`. When pending records reach the capacity, the newest record is dropped and `overflowDrops` is incremented. |
+| `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` | `512` | Positive integer maximum number of records per exported batch (a batch is also sent when the export worker reaches this size). Invalid warns and uses `512`. |
+| `OTEL_BSP_SCHEDULE_DELAY` | `5000` | Non-negative integer milliseconds before a pending batch is scheduled for export. `0` exports as soon as records are pending. Invalid warns and uses `5000`. Explicit `flush`/`shutdown` bypass waiting. |
+| `OTEL_BSP_EXPORT_TIMEOUT` | `30000` | Non-negative integer milliseconds parsed into `Config.batch.exportTimeoutMs`. This field is stored but not enforced on queue exports in this version; per-request OTLP timeouts come from the `OTEL_EXPORTER_OTLP*_TIMEOUT` variables. |
+| `OTEL_METRIC_EXPORT_INTERVAL` | `60000` | Non-negative integer milliseconds between periodic metric collections. `0` disables the periodic metric worker (explicit `flush`/`shutdown` still collects). Invalid warns and uses `60000`. |
+| `OTEL_METRIC_EXPORT_TIMEOUT` | `30000` | Non-negative integer milliseconds parsed into `Config.metricExportTimeoutMs`. Stored but not enforced in this version. |
+| `OTEL_TRACES_SAMPLER` | `always_on` | Case-insensitive `always_on`, `always_off` or `traceidratio`. Unsupported nonempty value warns (`unsupportedSampler`) and uses `always_on`. Sampling applies to root spans; child spans inherit the parent's sampled flag and are not re-sampled. |
+| `OTEL_TRACES_SAMPLER_ARG` | `1.0` for ratio | Argument for `traceidratio`: finite decimal float in `[0, 1]`. Absent or empty uses `1.0`; invalid or out-of-range value warns (`invalidSamplerArg`) and falls back to `always_on`. Ignored for other samplers. |
+| `OTEL_CONSOLE_FORMAT` | `pretty` | Case-insensitive `pretty`, `otlp` or `flat`; unsupported value warns (`unsupportedConsoleFormat`) and uses `pretty`. Applies to the `console` exporter; the `flat` exporter token always forces flat format. |
+| `OTEL_FILE_PATH` | empty | Path of the active JSONL file for the `file` exporter. Trimmed; must be nonempty for a file exporter to be constructed (otherwise construction refuses with `exporterRefused`). Missing parent directories are created on export; existing files are appended. |
+| `OTEL_FILE_MAX_SIZE_BYTES` | `10000000` | Positive integer maximum size of the active file before rotation; invalid warns and uses `10000000`. Rotation occurs before a line when the active file is nonempty and adding the line would exceed the limit; a single line larger than the limit is written whole into a fresh segment. |
+| `OTEL_FILE_MAX_SEGMENTS` | `5` | Positive integer maximum number of file segments including the active file; invalid warns and uses `5`. `maxSegments > 1` rotates `path` to `path.1`, shifting numbered segments up and removing the oldest; `maxSegments = 1` truncates the active file on rotation. |
+| `OTEL_RESOURCE_ATTRIBUTES` | empty | Comma-separated `key=value` resource attributes. Keys and values are trimmed and percent-decoded; empty entries are skipped; malformed entries or empty decoded keys warn (`invalidResourceAttribute`) and are ignored; duplicate keys resolve to the last value. Values become string attributes. `service.name` and the fixed `telemetry.sdk.*` keys are reserved and are not overridden by user attributes. |
+| `OTEL_SERVICE_NAME` | from resource or process | Trimmed nonempty value sets `service.name`, overriding `service.name` from `OTEL_RESOURCE_ATTRIBUTES`. When absent/empty, a nonempty `service.name` in `OTEL_RESOURCE_ATTRIBUTES` is used; otherwise `Resource.build` derives `unknown_service` (or `unknown_service:<last path component>` when `Options.processName` is provided). |
+
+### Exporter kinds and construction
+
+Installation builds exporters in the configured list order for each active signal:
+
+- `otlp` builds `Otel.Export.OtlpHttp.tracesExporter`/`logsExporter`/`metricsExporter` with
+  the configured endpoint, headers, timeout and `Options.transport`, with the signal marked
+  enabled. It requires an endpoint and `http/json`. If the protocol is unsupported, installation
+  emits `unsupportedProtocol` and omits it; if construction refuses (for example missing
+  endpoint), it emits `exporterRefused` and omits it.
+- `console` builds the console exporter with `config.console.format` (`pretty`, `otlp` or
+  `flat`) and `Options.consoleWrite`. Empty batches write nothing; `otlp` writes one JSON
+  payload line, `flat` writes one flat JSON row per record/point, and `pretty` writes one
+  pretty line per record or metric point.
+- `flat` builds the console exporter with the format forced to `.flat` regardless of
+  `OTEL_CONSOLE_FORMAT`. There is no separate standalone flat exporter constructor;
+  `Otel.Export.Flat` provides the row renderers.
+- `file` builds `Otel.Export.File` over `config.file`, producing rotating JSONL from the flat
+  row renderers. An empty path, zero `maxSizeBytes` or zero `maxSegments` refuses construction
+  (`exporterRefused`).
+
+A signal with at least one usable exporter gets one bounded export queue and an active handle.
+Multiple usable exporters for one signal are combined into one exporter that attempts every
+listed exporter for each batch, in list order, and returns the first error in list order (all
+exporters are attempted even if an earlier one fails). If no usable exporter remains, the
+signal is inert. All signals left inert are grouped into one `noExporter` warning in canonical
+`traces`, `logs`, `metrics` order.
+
+## Collector sidecar wiring
+
+The primary deployment is an OpenTelemetry Collector sidecar. Configure the sidecar's OTLP
+HTTP receiver (typically listening on port `4318` for HTTP) and include traces, logs and
+metrics pipelines fed from that receiver. The SDK sends OTLP/JSON over HTTP/1.1:
+
+- method `POST`;
+- URLs `http://localhost:4318/v1/traces`, `http://localhost:4318/v1/logs` and
+  `http://localhost:4318/v1/metrics` when `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`;
+  a signal-specific endpoint is used exactly as written;
+- `Content-Type: application/json`;
+
+  bodies are JSON OTLP payloads (`resourceSpans`/`scopeSpans`/`spans`,
+  `resourceLogs`/`scopeLogs`/`logRecords`, `resourceMetrics`/`scopeMetrics`/`metrics`), not
+  protobuf;
+- signal headers from `OTEL_EXPORTER_OTLP_HEADERS` plus the signal-specific overrides, with
+  the default `Content-Type: application/json` added unless configured;
+- per-request timeout from `OTEL_EXPORTER_OTLP_TIMEOUT` / signal-specific overrides (applied
+  by the default transport as a total connect/send/receive timeout; `0` disables it).
+
+A `2xx` response (`200 ≤ status < 300`) is accepted. Any other HTTP status is reported as an
+export failure with the status code and a response body truncated to at most 512 UTF-8 bytes.
+There is no automatic SDK retry; failed batches are reported through `Options.errorReporter`.
+
+The default transport (`Otel.Export.Transport.defaultTransport`) is plain `http://` only and
+accepts hosts that are IPv4 literals or `localhost` (resolved to `127.0.0.1`), with default
+port `80` and default path `/`. It emits `Host`, `Content-Type`, `Content-Length` and
+`Connection: close` headers (a supplied `Host` or `Content-Type` replaces the default rather
+than duplicating it; supplied `Content-Length` and `Connection` headers are not duplicated),
+followed by other configured headers in order. HTTPS, hostnames other than `localhost`, IPv6
+literals and userinfo are not supported by the default transport; supply a custom
+`Otel.Export.Transport.Transport` through `Options.transport` for other schemes or hosts.
+
+## Export semantics
+
+### Queues, batching and drops
+
+Every active signal has its own `ExportQueue` created with one dedicated background worker.
+Recording is off the caller's path:
+
+- `span.endSpan` offers a `SpanData` to the trace queue once (idempotent completion; a
+  non-recording/inert span does no export);
+- `Logger.log` and its level helpers offer a `LogRecord` to the log queue;
+- metric instruments accumulate locally and each collection offers `MetricData` to the metric
+  queue.
+
+Enqueueing never waits for an in-flight export or the exporter. Each queue is bounded by
+`OTEL_BSP_MAX_QUEUE_SIZE` pending records (default 2048). When the pending queue is full, the
+newest record is dropped and the queue's `overflowDrops` counter is incremented; once shutdown
+has begun, new records are rejected and `shutdownDrops` is incremented. `ExportQueue.stats`
+reports `accepted`, `exportedRecords`, `failedRecords`, `failedBatches`, `overflowDrops`,
+`shutdownDrops`, `pendingRecords`, `inFlightRecords` and lifecycle flags for callers using
+the queue seam directly.
+
+The worker exports a batch of at most `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` records when the batch
+size is reached, when the schedule delay expires (`OTEL_BSP_SCHEDULE_DELAY`, evaluated against
+the queue clock), when the delay is `0`, or when `flush`/`shutdown` is requested. Batches are
+sent as one exporter call; an OTLP exporter sends one `POST` per batch (including an empty
+batch only if an exporter is invoked directly with `[]`; queue workers only export nonempty
+batches). Console and file exporters write nothing for an empty batch.
+
+### Flush and shutdown
+
+- `Telemetry.flush` flushes metrics through the meter provider (collect once, then flush the
+  metric queue), then flushes the active trace and log queues. A queue flush waits until all
+  records accepted up to the call have settled and no batch is in flight.
+- `Telemetry.shutdown` stops the periodic metric worker (idempotently; performs one final
+  collection), then flushes the active trace, log and metric queues, then shuts down those
+  queues in canonical order. Queue shutdown drains queued records, stops the worker, and is
+  idempotent; repeated `shutdown` returns without additional export. Records recorded after
+  shutdown are rejected by the queue (`shutdownDrops`) and are not exported.
+
+### Failure reporting and fan-out
+
+Exporter failures return an `ExportError` with `operation`, `message`, `details` and optional
+`status`. The queue reports each failed batch once as an `ExportFailure` carrying the
+`Signal` and `ExportError` through `Options.errorReporter` (default: one line on stderr with
+signal, operation, message, details and status when present). Failed batches are counted in
+`failedBatches`/`failedRecords` and are not retried automatically. Transport errors from the
+default transport carry `operation = "transport"`; `Otel.Export.OtlpHttp` reports them with
+`operation = "export"` while preserving details and status. Configuration refusals use
+`operation = "configure"` and are surfaced as install warnings when construction is refused.
+
+When several exporters are configured for one signal, the combined exporter attempts every
+exporter for the batch and reports the first error in configured list order; a failing
+exporter does not prevent later exporters from receiving the batch.
+
+### Inert handles and warnings
+
+With `OTEL_SDK_DISABLED=true`, or when every signal has no usable exporter, the bundle has
+inert handles: `tracer.provider.isInert = true`, `tracer.startSpan` returns a non-recording
+`Span.inert`, the logger has no queue (`Logger.noop`), and the meter is an inert no-op
+provider. Recording calls are no-ops, `flush`/`shutdown` perform no requests, and the bundle
+reports `sdkDisabled` or the single grouped `noExporter` warning as described above.
+
+## Explicit context versus ambient LeanIn context
+
+### Explicit handles
+
+The core SDK is explicit. `Tracer.startSpan` takes the span name and optional explicit
+`parent : Option SpanContext`, `kind`, `attributes` and `links`; it returns a `Span` handle
+exposing `context`, `isRecording`, `recordAttribute`, `recordAttributes`, `recordEvent`,
+`recordLink`, `updateName`, `setStatus`, `recordException` and `endSpan`. Root spans draw a
+trace id and span id and consult the sampler; child spans given a valid parent context inherit
+the trace id, flags and trace state, draw a new span id, and are not re-sampled. An invalid
+explicit parent is treated as a root. A non-recording span performs no recording or export.
+
+`Logger.log` (and `Logger.trace`/`debug`/`info`/`warn`/`error`/`fatal`) takes an optional
+explicit `spanContext : Option SpanContext`; pass `some span.context` to correlate the log.
+The logger does not read ambient context on its own. Timestamps default to the logger's
+injected clock; `timeUnixNano` and `observedTimeUnixNano` can be supplied explicitly.
+
+### Ambient `Task.Local` context (`Otel.LeanIn`)
+
+`Otel.LeanIn` carries the active span in LeanIn's ambient `LeanIn.Task.Local`. Helper
+functions:
+
+- `toTraceContext : Otel.SpanContext → LeanIn.TraceContext` and
+  `ofTraceContext : LeanIn.TraceContext → Otel.SpanContext` convert one-to-one (an all-zero
+  trace or span id becomes an invalid `SpanContext`);
+- `localWithSpanContext (ctx) (base)` sets both the typed `Local.traceContext` and legacy
+  `Local.trace` W3C `traceparent` for a valid context, preserves `requestId` and `deadline`,
+  and clears both fields for an invalid context;
+- `spanContextOfLocal : LeanIn.Task.Local → Otel.SpanContext` reads `traceContext` first; only
+  when the typed `traceContext` is absent does it parse the legacy `trace` string with
+  `SpanContext.parseTraceparent?`. The legacy string carries no `tracestate`. Thus
+  `traceContext` takes precedence over legacy `trace` even when they differ;
+- `activeLocal : LeanIn.Task.Async LeanIn.Task.Local` reads the current step's ambient
+  `Local`; `activeSpanContext : LeanIn.Task.Async (Option Otel.SpanContext)` returns the valid
+  active context (or `none`) using `spanContextOfLocal` precedence.
+
+Propagation helpers are transport-agnostic (no HTTP types):
+
+- `extractSpanContext (lookup : String → Option String) : Option Otel.SpanContext` looks up
+  lowercase `"traceparent"` and optional `"tracestate"` and validates/canonicalizes them (an
+  invalid tracestate rejects extraction; missing or malformed traceparent yields `none`);
+- `injectSpanContext (ctx) : List (String × String)` emits `("traceparent", ...)` and, when
+  the tracestate is valid and nonempty, `("tracestate", ...)`; an invalid context emits no
+  headers and an invalid tracestate is omitted while a valid traceparent is still emitted;
+- `localFromHeaders (lookup) (base)` builds a `Local` from headers preserving `base`'s
+  `requestId` and `deadline` (returns `base` unchanged if no valid traceparent is present);
+- `headersFromLocal (loc)` renders the active context using `spanContextOfLocal` precedence
+  and `injectSpanContext`'s omission rules.
+
+Span combinators for `Task.Async`:
+
+- `withSpan (tracer) (name) (body : LeanIn.Task.Async α)` and
+  `inSpan (tracer) (name) (body : Span → LeanIn.Task.Async α)`, with optional `kind`,
+  `attributes` and explicit `parent : Option SpanContext`;
+- `withSpanE`/`inSpanE` for `LeanIn.Task.EAsync ε α` (with `[ToString ε]`) carry the same
+  options and record a typed `.error e` result as error status plus an exception event before
+  returning the error.
+
+Parent resolution: an explicit valid `parent` wins; otherwise a valid active context from the
+local (with `spanContextOfLocal` precedence) is used; otherwise the span is a root. A
+combinator installs the child `Local` through `Task.Async.withLocal`, so compiled `async def`
+machines and awaited operations see the span context, restores the enclosing `Local` through
+`withLocal`'s continuation context, and ends the span idempotently. A synchronous `IO.Error`
+raise escaping the wrapper step records error status and an exception event, ends the span and
+rethrows. Plain `Task.Async` has no failure channel, so an error raised asynchronously
+elsewhere is not captured by the wrapper; `Task.EAsync` carries `.error ε` as a value and
+records it.
+
+Pinned combinators:
+
+- `withSpanPinned`/`inSpanPinned` return `LeanIn.Runtime.Pinned α`; they read the calling
+  pinned step's propagated `Local` via `Pinned.awaitTask`/`Task.Async.local`, start the span,
+  run the body under the child `Local` through `Task.Async.withLocal` and
+  `Pinned.awaitTask`, end the span on success, and record error status and an exception event
+  on failure before propagating it.
+
+Service handler wrapper:
+
+- `handlerWithSpan (tracer) (name) (extract : Req → Option Otel.SpanContext) (body)` returns
+  a `LeanIn.Async.Service.HandlerWithLocal Req Res`, installed with
+  `LeanIn.Async.Service.newWithLocal`. Each entry's `runWithLocal` receives the entry
+  `Local`; the parent is derived from `extract request` when valid, else from the valid
+  `spanContextOfLocal entryLocal`, else root. The wrapper starts a span (default kind
+  `.server`), computes `childLocal := localWithSpanContext span.context entryLocal` and calls
+  `body childLocal push acc wrapped`, seeding compiled machine handlers and awaited operation
+  contexts with the server span context. It ends the span on completion and records error
+  status and an exception event on failure.
+
+Inert provider path: all combinators check `tracer.provider.isInert`. With
+`TracerProvider.inert`, `withSpan`/`withSpanE`/`withSpanPinned` run the body unchanged (no span
+or provider work, `Pinned.awaitTask` for the pinned form), `inSpan`/`inSpanE`/`inSpanPinned`
+pass `Span.inert`, and `handlerWithSpan` runs the body with the entry `Local` unchanged. The
+`activeSpanContext` helper still reads the ambient local; no provider service is touched.
+
+## Metrics, logging, resource and scope details
+
+### Metrics
+
+`Telemetry.meter` is an `Otel.Meter` bound to the instrumentation scope. Instruments are
+created with `meter.counter name options`, `meter.upDownCounter name options`,
+`meter.gauge name options` and `meter.histogram name options` (`InstrumentOptions` carries
+`description` and `unit`; `HistogramOptions` adds explicit bucket bounds, defaulting to
+`[0, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000]`).
+
+- `Counter.add` / `Counter.addInt` add floating-point or integer increments (monotonic sum);
+- `UpDownCounter.add` / `UpDownCounter.addInt` add positive or negative increments
+  (non-monotonic sum);
+- `Gauge.recordFloat` / `Gauge.recordInt` retain the last observed value since the previous
+  collection;
+- `Histogram.record` records a float observation into the explicit buckets (bounds are
+  inclusive on the upper side, `value ≤ bound`).
+
+Instruments aggregate by attributes independent of attribute order (attributes are
+canonicalized by key and value representation). Integer sums stay integer until a double is
+mixed in. Installation creates the meter provider with cumulative temporality
+(`AGGREGATION_TEMPORALITY_CUMULATIVE`) and periodic export bounded by
+`OTEL_METRIC_EXPORT_INTERVAL` (disabled when `0`). Collection offers only instruments with
+recorded data.
+
+### Logging, tracing and correlation
+
+- `Logger.log` records severity number/text (`Severity.unspecified` = 0, `trace`..`fatal` =
+  1..24; `Severity.number` and `Severity.text` define the numeric and uppercase text forms),
+  body as an `Otel.Value`, attributes, time and observed time from the injected clock, and
+  the optional span context.
+- When a log carries a `spanContext`, its payload includes `traceId`, `spanId` and `flags`
+  matching the span context; omit it for uncorrelated logs. To correlate an ambient LeanIn
+  span, pass `← Otel.LeanIn.activeSpanContext` as shown above.
+- Spans carry name, trace/span id (32/16 lowercase hexadecimal characters), optional parent
+  span id, start/end Unix nanoseconds, kind, status, attributes, events, links, resource and
+  scope. Span recording is mutex-protected; `endSpan` is idempotent and offers one record
+  only for recording spans.
+- OTLP/JSON integers that are int64 protocol fields (`timeUnixNano`, `startTimeUnixNano`,
+  `endTimeUnixNano`, `asInt`, `intValue`, etc.) are encoded as decimal JSON strings, and
+  timestamps are decimal JSON strings; metric point values carry the exact recorded value.
+  Resource and scope fields are encoded on each signal's resource/scope group.
+
+### Resource and scope
+
+`Resource.build (config) (processName := none)` produces fixed attributes in this order:
+`service.name` (from `OTEL_SERVICE_NAME`, else nonempty `service.name` in
+`OTEL_RESOURCE_ATTRIBUTES`, else `unknown_service` or `unknown_service:<last path component of
+processName>`), `telemetry.sdk.name = "leanin-otel"`, `telemetry.sdk.language = "lean"`,
+`telemetry.sdk.version = "0.1.0"`, followed by the user attributes from
+`OTEL_RESOURCE_ATTRIBUTES` in order, excluding the reserved keys `service.name`,
+`telemetry.sdk.name`, `telemetry.sdk.language` and `telemetry.sdk.version`. The active tracer
+provider, logger and metric provider carry the bundle resource and scope; `installWithResource`
+keeps a supplied resource verbatim. `Options.scopeName` and `Options.scopeVersion` set the
+scope (default name `"leanin-otel"`, version `"0.1.0"`, attributes `[]`).
+
+## Limits
+
+- **Protocol:** only OTLP/JSON over HTTP (`http/json`) is implemented. `http/protobuf` and
+  gRPC are not supported; an unsupported protocol produces a warning and disables the
+  affected OTLP signal rather than approximating it.
+- **Default transport:** plain `http://` only, with host restricted to IPv4 literals or
+  `localhost` (resolved to `127.0.0.1`). There is no default HTTPS, DNS hostname, IPv6 or
+  userinfo support; other schemes and hosts require an injected
+  `Otel.Export.Transport.Transport` through `Options.transport`. Transport failures and HTTP
+  status handling follow the transport contract described above.
+- **No automatic retry:** failed export batches are reported once and counted; they are not
+  retried automatically.
+- **No persistent queue:** queues are in-memory and bounded; records not flushed or shut down
+  before the process exits are lost. Overflow and post-shutdown drops are counted on the
+  queue (`overflowDrops`, `shutdownDrops`), not spooled to disk.
+- **File rotation locking:** file exporters serialize writes within one process using a
+  process-wide mutex, so lines from multiple exporter instances in the same process do not
+  interleave and same-process rotations do not race. Separate processes targeting the same
+  path are not coordinated and may race on rotation. A single line larger than
+  `OTEL_FILE_MAX_SIZE_BYTES` is written whole, never split.
+- **Timeouts:** `OTEL_EXPORTER_OTLP_TIMEOUT` and signal-specific overrides bound default
+  transport requests (`0` disables the timeout); `OTEL_BSP_EXPORT_TIMEOUT` and
+  `OTEL_METRIC_EXPORT_TIMEOUT` are parsed and stored but not enforced on queue exports in
+  this version.
+- **Ambient capture:** plain `Task.Async` has no failure channel; error status/exception
+  recording covers typed `.error` results in `Task.EAsync`, synchronous `IO.Error` raises
+  escaping the wrapper step, and the service handler's completion/failure callbacks.
+- **Tests:** tests are deterministic and use fake transports, in-memory sinks, `ManualClock`
+  and a loopback `127.0.0.1` HTTP collector fixture; they never contact an external network
+  or rely on external filesystem state.
+
+## Tests
+
+The root package has no test executable of its own: `lake test` in the repository root
+invokes the separate Lake package under `test/` (`name = "otelTest"`, `testDriver = "test"`,
+`precompileImports = true`, `warningAsError = true`), with a path dependency on the root
+package and a pinned LeanIn requirement. The test executable root is `OtelTest`, which
+registers suites in `test/OtelTest.lean`: `foundation`, `conventions`, `export`, `testing`,
+`otlp`, `config`, `resource`, `log`, `trace`, `metrics`, `otlphttp`, `console`, `file`,
+`leanin`, `install`, `collector` and `e2e`.
+
+- `test/OtelTest/Install.lean` drives `Otel.Install` deterministically with parsed environment
+  lists, a recording `Transport` fake, a `consoleWrite` sink, a `ManualClock`, fixed
+  trace/span id draws and captured warnings/failures. It covers bundle composition, disabled
+  mode, empty endpoints, signal-specific and generic endpoint enablement, unsupported
+  protocols, explicit exporter lists (including flat and refused file), resource attributes,
+  flush and shutdown, and post-shutdown rejection.
+- `test/OtelTest/Collector.lean` starts a loopback HTTP/1.1 collector fixture on
+  `127.0.0.1:0`, uses `Otel.Install` with `defaultTransport`, captures `POST` requests and
+  checks the three signal paths, JSON content type, headers, bodies and bounded teardown.
+- `test/OtelTest/E2E.lean` drives a LeanIn `Task.Async` program through
+  `Otel.LeanIn.inSpan` and `Otel.LeanIn.activeSpanContext` over an installed bundle and
+  loopback collector, parsing the OTLP JSON payloads to check span, correlated log and metric
+  content: resource attributes, scope name/version, lowercase hex ids, decimal JSON strings
+  for int64 fields, cumulative aggregation temporality, monotonic flag and the exact metric
+  value.
+- The LeanIn suites under `test/OtelTest/LeanIn.lean` and `test/OtelTest/LeanIn/` exercise
+  context conversion, active-local precedence, propagation, async/easync/pinned combinators,
+  inert-provider behavior and service handler seeding.
+
+Run the gate from the repository root:
+
+```bash
+nix develop -c lake build
+nix develop -c lake test
+```

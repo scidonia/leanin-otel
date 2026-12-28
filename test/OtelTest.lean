@@ -12,6 +12,9 @@ import OtelTest.OtlpHttp
 import OtelTest.Console
 import OtelTest.File
 import OtelTest.LeanIn
+import OtelTest.Install
+import OtelTest.Collector
+import OtelTest.E2E
 
 open OtelTest
 
@@ -30,5 +33,8 @@ def main : IO UInt32 :=
     ("otlphttp", checkOtlpHttp),
     ("console", checkConsole),
     ("file", checkFile),
-    ("leanin", checkLeanIn)
+    ("leanin", checkLeanIn),
+    ("install", checkInstall),
+    ("collector", checkCollector),
+    ("e2e", checkE2E)
   ]
