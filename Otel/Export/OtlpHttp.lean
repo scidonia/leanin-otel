@@ -6,21 +6,25 @@ public import Otel.Otlp
 public import Otel.Export.Transport
 
 /-!
-OTLP/JSON over HTTP exporters for traces, logs and metrics.
+OTLP over HTTP exporters for traces, logs and metrics, supporting the `http/json` and
+`http/protobuf` protocols.
 
 Each per-signal constructor takes a resolved `Otel.Config` and an injectable `Transport`
 (defaulting to `Otel.Export.Transport.defaultTransport`). Construction returns
 `Except ExportError Exporter` and refuses explicitly with `operation = "configure"` when the
-signal is disabled, has no endpoint, or does not use the `http/json` protocol. A refusal's
-`message` names the signal and the reason (disabled signal, missing endpoint, or unsupported
-protocol). Construction never returns a silent no-op exporter.
+signal is disabled, has no endpoint, or does not use a supported protocol (`http/json` or
+`http/protobuf`). A refusal's `message` names the signal and the reason (disabled signal,
+missing endpoint, or unsupported protocol). Construction never returns a silent no-op exporter.
 
 An export sends exactly one `HttpRequest` with method `POST`, the configured signal endpoint as
-`url`, the configured signal timeout as `timeoutMs`, and the body from `Otel.Otlp.encodeTraces`,
-`encodeLogs`, or `encodeMetrics`. The request headers are the configured headers with a single
-`Content-Type`: when configured headers include a `Content-Type` (compared case-insensitively)
-the first one is kept once and no default is added; otherwise `Content-Type: application/json`
-is prepended, followed by the configured headers in order.
+`url`, the configured signal timeout as `timeoutMs`, and a protocol-specific body: `http/json`
+uses the `String` from `Otel.Otlp.encodeTraces`, `encodeLogs`, or `encodeMetrics`, while
+`http/protobuf` uses the `ByteArray` from `Otel.Otlp.Protobuf.encodeTraces`, `encodeLogs`, or
+`encodeMetrics`. The request headers are the configured headers with a single `Content-Type`:
+when configured headers include a `Content-Type` (compared case-insensitively) the first one is
+kept once and no default is added; otherwise the protocol default (`application/json` for
+`http/json`, `application/x-protobuf` for `http/protobuf`) is prepended, followed by the
+configured headers in order.
 
 A 2xx response (`200 ≤ status < 300`) returns `ok ()`. Any other status returns an `ExportError`
 with `operation = "export"`, `status = some status`, a `message` naming the HTTP failure, and
@@ -28,7 +32,8 @@ with `operation = "export"`, `status = some status`, a `message` naming the HTTP
 `Except.error` is surfaced with `operation = "export"` while preserving its `message`, `details`
 and `status`. A transport that throws an `IO.Error` is converted into an `ExportError` with
 `operation = "export"`, a message naming the signal and exception, and the exception text as
-`details`. An empty batch is still sent as one request with the encoder's empty payload.
+`details`. An empty batch is still sent as one request with the encoder's empty payload (a
+zero-byte body for an empty protobuf message).
 -/
 
 public section
@@ -52,10 +57,11 @@ private def dedupContentType (headers : List (String × String)) : List (String 
         else (k, v) :: go seen rest
   go false headers
 
-private def requestHeaders (configured : List (String × String)) : List (String × String) :=
+private def requestHeaders (defaultContentType : String)
+    (configured : List (String × String)) : List (String × String) :=
   let deduped := dedupContentType configured
   let hasContentType := deduped.any (fun (k, _) => k.toLower == "content-type")
-  if hasContentType then deduped else ("Content-Type", "application/json") :: deduped
+  if hasContentType then deduped else ("Content-Type", defaultContentType) :: deduped
 
 private partial def prefixUtf8 (bytes : ByteArray) (n : Nat) : String :=
   if n == 0 then ""
@@ -69,8 +75,59 @@ private def truncateUtf8 (s : String) (limit : Nat) : String :=
   if bytes.size <= limit then s
   else prefixUtf8 bytes limit
 
+/-!
+Binary request-body carrier for the protobuf path. `HttpRequest.body` is a `String` and the
+default transport sends `req.body.toUTF8` byte-for-byte, so a protobuf body is carried in a
+`String` that is not valid UTF-8. The safe wrapper `bodyString` satisfies the type checker while
+the `@[implemented_by]` implementation constructs the `String` without UTF-8 validation, keeping
+the bytes unchanged at the wire boundary. The value is private to this module, applied only to
+protobuf request bodies, and never exposed, inspected as text, validated, or logged; JSON bodies
+remain ordinary valid UTF-8 strings.
+-/
+private unsafe def rawBodyString (b : ByteArray) : String :=
+  String.ofByteArray b (unsafeCast ())
+
+@[implemented_by rawBodyString]
+private def bodyString (b : ByteArray) : String :=
+  String.fromUTF8! b
+
+private def mkBodyExporter {α : Type} (signalName endpoint : String) (timeoutMs : Nat)
+    (headers : List (String × String)) (bodyOf : List α → String) (transport : Transport) :
+    Exporter α := {
+  name := s!"otlp-http-{signalName}"
+  «export» := fun records => do
+    let request : HttpRequest := {
+      method := "POST"
+      url := endpoint
+      headers := headers
+      body := bodyOf records
+      timeoutMs := timeoutMs }
+    let response : Except ExportError HttpResponse ←
+      try
+        transport.send request
+      catch e =>
+        pure (Except.error {
+          operation := "export"
+          message := s!"otlp/http {signalName} export failed: transport error: {e}"
+          details := toString e
+          status := none })
+    match response with
+    | Except.error err =>
+        pure (Except.error { err with operation := "export" })
+    | Except.ok resp =>
+        if 200 <= resp.status && resp.status < 300 then
+          pure (Except.ok ())
+        else
+          pure (Except.error {
+            operation := "export"
+            message := s!"otlp/http {signalName} export failed: HTTP {resp.status}"
+            details := truncateUtf8 resp.body 512
+            status := some resp.status })
+}
+
 private def mkExporter {α : Type} (signalName : String) (signalConfig : SignalConfig)
-    (encode : List α → String) (transport : Transport) :
+    (encodeJson : List α → String) (encodeProtobuf : List α → ByteArray)
+    (transport : Transport) :
     Except ExportError (Exporter α) := do
   if !signalConfig.enabled then
     throw (configureError signalName "signal is disabled")
@@ -80,58 +137,32 @@ private def mkExporter {α : Type} (signalName : String) (signalConfig : SignalC
     | none => throw (configureError signalName "missing endpoint")
   match signalConfig.protocol with
   | .httpJson =>
-      let headers := requestHeaders signalConfig.headers
-      let timeoutMs := signalConfig.timeoutMs
-      let exporter : Exporter α := {
-        name := s!"otlp-http-{signalName}"
-        «export» := fun records => do
-          let request : HttpRequest := {
-            method := "POST"
-            url := endpoint
-            headers := headers
-            body := encode records
-            timeoutMs := timeoutMs }
-          let response : Except ExportError HttpResponse ←
-            try
-              transport.send request
-            catch e =>
-              pure (Except.error {
-                operation := "export"
-                message := s!"otlp/http {signalName} export failed: transport error: {e}"
-                details := toString e
-                status := none })
-          match response with
-          | Except.error err =>
-              pure (Except.error { err with operation := "export" })
-          | Except.ok resp =>
-              if 200 <= resp.status && resp.status < 300 then
-                pure (Except.ok ())
-              else
-                pure (Except.error {
-                  operation := "export"
-                  message := s!"otlp/http {signalName} export failed: HTTP {resp.status}"
-                  details := truncateUtf8 resp.body 512
-                  status := some resp.status })
-      }
-      pure exporter
+      let headers := requestHeaders "application/json" signalConfig.headers
+      pure (mkBodyExporter signalName endpoint signalConfig.timeoutMs headers encodeJson transport)
+  | .httpProtobuf =>
+      let headers := requestHeaders "application/x-protobuf" signalConfig.headers
+      let bodyOf : List α → String := fun records => bodyString (encodeProtobuf records)
+      pure (mkBodyExporter signalName endpoint signalConfig.timeoutMs headers bodyOf transport)
   | .unsupported name =>
       throw (configureError signalName
-        s!"unsupported protocol '{name}' (only http/json is supported)")
+        s!"unsupported protocol '{name}' (supported: http/json, http/protobuf)")
 
 /-- Build an OTLP/HTTP traces exporter, or refuse with a structured configuration error. -/
 def tracesExporter (config : Config) (transport : Transport := defaultTransport) :
     Except ExportError SpanExporter :=
-  mkExporter "traces" config.traces Otel.Otlp.encodeTraces transport
+  mkExporter "traces" config.traces Otel.Otlp.encodeTraces Otel.Otlp.Protobuf.encodeTraces
+    transport
 
 /-- Build an OTLP/HTTP logs exporter, or refuse with a structured configuration error. -/
 def logsExporter (config : Config) (transport : Transport := defaultTransport) :
     Except ExportError LogExporter :=
-  mkExporter "logs" config.logs Otel.Otlp.encodeLogs transport
+  mkExporter "logs" config.logs Otel.Otlp.encodeLogs Otel.Otlp.Protobuf.encodeLogs transport
 
 /-- Build an OTLP/HTTP metrics exporter, or refuse with a structured configuration error. -/
 def metricsExporter (config : Config) (transport : Transport := defaultTransport) :
     Except ExportError MetricExporter :=
-  mkExporter "metrics" config.metrics Otel.Otlp.encodeMetrics transport
+  mkExporter "metrics" config.metrics Otel.Otlp.encodeMetrics Otel.Otlp.Protobuf.encodeMetrics
+    transport
 
 end Otel.Export.OtlpHttp
 

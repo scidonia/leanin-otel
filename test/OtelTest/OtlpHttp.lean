@@ -3,6 +3,8 @@ import Otel
 import Otel.Export
 import Otel.Export.Transport
 import Otel.Export.OtlpHttp
+import Otel.Install
+import Otel.Testing
 import Std.Async.TCP
 import Std.Net.Addr
 
@@ -531,6 +533,1079 @@ private def checkPh6 (h : Harness) : IO Unit := do
   checkPh6Signal h "metrics" (fun sc => mkConfig {} {} sc)
     (fun cfg transport => Otel.Export.OtlpHttp.metricsExporter cfg transport)
 
+private def acceptedNonJson (p : Otel.Protocol) : Bool :=
+  p != .httpJson &&
+    (match p with
+     | .unsupported _ => false
+     | _ => true)
+
+/-! Independent test-side protobuf wire decoder for the PC2/PC3 oracle. It never
+calls production encoders or any production protobuf module. -/
+
+namespace PcProtoOracle
+
+private inductive PbValue where
+  | varint (v : UInt64) (len : Nat)
+  | fixed32 (bits : UInt32)
+  | fixed64 (bits : UInt64)
+  | bytes (bs : List UInt8)
+  deriving BEq, Repr, Inhabited
+
+private structure PbField where
+  number : Nat
+  wire : Nat
+  value : PbValue
+  deriving BEq, Repr, Inhabited
+
+private inductive PbAny where
+  | str (s : String)
+  | boolean (b : Bool)
+  | integer (i : Int)
+  | doubleBits (bits : UInt64)
+  | arr (xs : List PbAny)
+  | kv (entries : List (String × PbAny))
+  | rawBytes (bs : List UInt8)
+  deriving BEq, Repr, Inhabited
+
+private def pbReadVarint (data : Array UInt8) (idx : Nat) : Option (UInt64 × Nat) :=
+  let rec go (i : Nat) (mul : UInt64) (acc : UInt64) (count : Nat) :
+      Option (UInt64 × Nat) :=
+    if count >= 10 then none
+    else if i >= data.size then none
+    else
+      let b := data[i]!.toNat
+      if count == 9 && b > 1 then none
+      else
+        let acc := acc ||| (UInt64.ofNat (b &&& 0x7f) * mul)
+        if b < 0x80 then some (acc, i + 1)
+        else go (i + 1) (mul * 128) acc (count + 1)
+  go idx 1 0 0
+
+private def pbReadLE (data : Array UInt8) (idx : Nat) (width : Nat) :
+    Option (UInt64 × Nat) :=
+  if idx + width > data.size then none
+  else
+    let rec go (j : Nat) (pow : UInt64) (acc : UInt64) : UInt64 :=
+      if j >= width then acc
+      else
+        let byte := UInt64.ofNat data[idx + j]!.toNat
+        go (j + 1) (pow * 256) (acc ||| byte * pow)
+    some (go 0 1 0, idx + width)
+
+private partial def pbDecodeAux (data : Array UInt8) (idx : Nat) (acc : List PbField) :
+    Option (List PbField) :=
+  if idx >= data.size then some acc.reverse
+  else
+    match pbReadVarint data idx with
+    | none => none
+    | some (tag, i1) =>
+      let number := tag.toNat >>> 3
+      let wire := tag.toNat &&& 7
+      if number == 0 then none
+      else
+        match wire with
+        | 0 =>
+          match pbReadVarint data i1 with
+          | none => none
+          | some (v, i2) =>
+            pbDecodeAux data i2
+              ({ number := number, wire := 0, value := .varint v (i2 - i1) } :: acc)
+        | 1 =>
+          match pbReadLE data i1 8 with
+          | none => none
+          | some (v, i2) =>
+            pbDecodeAux data i2
+              ({ number := number, wire := 1, value := .fixed64 v } :: acc)
+        | 2 =>
+          match pbReadVarint data i1 with
+          | none => none
+          | some (len, i2) =>
+            let n := len.toNat
+            if i2 + n > data.size then none
+            else
+              let payload := data.extract i2 (i2 + n)
+              pbDecodeAux data (i2 + n)
+                ({ number := number, wire := 2, value := .bytes payload.toList } :: acc)
+        | 5 =>
+          match pbReadLE data i1 4 with
+          | none => none
+          | some (v, i2) =>
+            pbDecodeAux data i2
+              ({ number := number, wire := 5, value := .fixed32 v.toUInt32 } :: acc)
+        | _ => none
+
+private def pbDecode (bytes : ByteArray) : Option (List PbField) :=
+  pbDecodeAux bytes.data 0 []
+
+private def pbDecodeList (bytes : List UInt8) : Option (List PbField) :=
+  pbDecode (ByteArray.mk bytes.toArray)
+
+private def pbFields (fs : List PbField) (number : Nat) : List PbField :=
+  fs.filter (fun f => f.number == number)
+
+private def pbSingleField? (fs : List PbField) (number : Nat) : Option PbField :=
+  match pbFields fs number with
+  | [f] => some f
+  | _ => none
+
+private def pbAllFieldNumbers (fs : List PbField) : List Nat :=
+  fs.map (fun f => f.number)
+
+private def pbHasField (fs : List PbField) (number : Nat) : Bool :=
+  !(pbFields fs number).isEmpty
+
+private def pbAsBytes (f : PbField) : Option (List UInt8) :=
+  match f.wire, f.value with
+  | 2, .bytes bs => some bs
+  | _, _ => none
+
+private def pbSubFields (f : PbField) : Option (List PbField) :=
+  match pbAsBytes f with
+  | none => none
+  | some bs => pbDecodeList bs
+
+private def pbGetVarint? (fs : List PbField) (number : Nat) : Option UInt64 :=
+  match pbSingleField? fs number with
+  | some f =>
+    match f.wire, f.value with
+    | 0, .varint v _ => some v
+    | _, _ => none
+  | none => none
+
+private def pbGetFixed32? (fs : List PbField) (number : Nat) : Option UInt32 :=
+  match pbSingleField? fs number with
+  | some f =>
+    match f.wire, f.value with
+    | 5, .fixed32 bits => some bits
+    | _, _ => none
+  | none => none
+
+private def pbGetFixed64? (fs : List PbField) (number : Nat) : Option UInt64 :=
+  match pbSingleField? fs number with
+  | some f =>
+    match f.wire, f.value with
+    | 1, .fixed64 bits => some bits
+    | _, _ => none
+  | none => none
+
+private def pbGetBytes? (fs : List PbField) (number : Nat) : Option (List UInt8) :=
+  match pbSingleField? fs number with
+  | some f => pbAsBytes f
+  | none => none
+
+private def pbBytesToString? (bs : List UInt8) : Option String :=
+  String.fromUTF8? (ByteArray.mk bs.toArray)
+
+private def pbGetString? (fs : List PbField) (number : Nat) : Option String :=
+  match pbGetBytes? fs number with
+  | none => none
+  | some bs => pbBytesToString? bs
+
+private def pbGetSub? (fs : List PbField) (number : Nat) : Option (List PbField) :=
+  match pbSingleField? fs number with
+  | none => none
+  | some f => pbSubFields f
+
+private def pbSubFieldsList? (fs : List PbField) (number : Nat) :
+    Option (List (List PbField)) := do
+  let bsList ← (pbFields fs number).mapM pbAsBytes
+  bsList.mapM pbDecodeList
+
+private def pbU64BE (v : UInt64) : List UInt8 :=
+  let rec go (v : UInt64) (n : Nat) (acc : List UInt8) : List UInt8 :=
+    match n with
+    | 0 => acc
+    | n' + 1 => go (v >>> 8) n' ((v &&& 0xff).toUInt8 :: acc)
+  go v 8 []
+
+private def pbTraceIdBytes (id : Otel.TraceId) : List UInt8 :=
+  pbU64BE id.hi ++ pbU64BE id.lo
+
+private def pbSpanIdBytes (id : Otel.SpanId) : List UInt8 :=
+  pbU64BE id.value
+
+private def pbU64Signed (v : UInt64) : Int :=
+  if v < (0x8000000000000000 : UInt64) then Int.ofNat v.toNat
+  else Int.negSucc ((0xffffffffffffffff : UInt64) - v).toNat
+
+private def pbPackedU64 (bs : List UInt8) : Option (List UInt64) :=
+  if bs.length % 8 != 0 then none
+  else
+    let data := bs.toArray
+    let rec go (n : Nat) (idx : Nat) (acc : List UInt64) : Option (List UInt64) :=
+      match n with
+      | 0 => some acc.reverse
+      | n' + 1 =>
+        match pbReadLE data idx 8 with
+        | none => none
+        | some (v, idx') => go n' idx' (v :: acc)
+    go (bs.length / 8) 0 []
+
+private partial def pbDecodeAny (fs : List PbField) : Option PbAny :=
+  match fs with
+  | [f] =>
+    match f.number, f.wire, f.value with
+    | 1, 2, .bytes bs =>
+      match pbBytesToString? bs with
+      | none => none
+      | some s => some (.str s)
+    | 2, 0, .varint v _ =>
+      if v == 0 then some (.boolean false)
+      else if v == 1 then some (.boolean true)
+      else none
+    | 3, 0, .varint v _ => some (.integer (pbU64Signed v))
+    | 4, 1, .fixed64 bits => some (.doubleBits bits)
+    | 7, 2, .bytes bs => some (.rawBytes bs)
+    | 5, 2, .bytes bs =>
+      match pbDecodeList bs with
+      | none => none
+      | some sub =>
+        if sub.any (fun x => x.number != 1) then none
+        else
+          match sub.mapM (fun x =>
+            match pbAsBytes x with
+            | none => none
+            | some inner =>
+              match pbDecodeList inner with
+              | none => none
+              | some innerFs => pbDecodeAny innerFs) with
+          | none => none
+          | some xs => some (.arr xs)
+    | 6, 2, .bytes bs =>
+      match pbDecodeList bs with
+      | none => none
+      | some sub =>
+        if sub.any (fun x => x.number != 1) then none
+        else
+          match sub.mapM (fun x =>
+            match pbAsBytes x with
+            | none => none
+            | some kbs =>
+              match pbDecodeList kbs with
+              | none => none
+              | some kfs =>
+                if kfs.any (fun kf => kf.number != 1 && kf.number != 2) then none
+                else
+                  let keyOpt : Option String :=
+                    match pbSingleField? kfs 1 with
+                    | none => some ""
+                    | some kf =>
+                      match pbAsBytes kf with
+                      | none => none
+                      | some kkbs => pbBytesToString? kkbs
+                  match keyOpt with
+                  | none => none
+                  | some key =>
+                    match pbSingleField? kfs 2 with
+                    | none => none
+                    | some vf =>
+                      match pbAsBytes vf with
+                      | none => none
+                      | some vbs =>
+                        match pbDecodeList vbs with
+                        | none => none
+                        | some vfs =>
+                          match pbDecodeAny vfs with
+                          | none => none
+                          | some v => some (key, v)) with
+          | none => none
+          | some kvs => some (.kv kvs)
+    | _, _, _ => none
+  | _ => none
+
+private def pbDecodeKeyValueField (f : PbField) : Option (String × PbAny) := do
+  let bs ← pbAsBytes f
+  let fs ← pbDecodeList bs
+  if fs.any (fun x => x.number != 1 && x.number != 2) then none else
+  let key ← match pbSingleField? fs 1 with
+    | none => some ""
+    | some kf => do
+      let kbs ← pbAsBytes kf
+      pbBytesToString? kbs
+  let vf ← pbSingleField? fs 2
+  let vbs ← pbAsBytes vf
+  let vfs ← pbDecodeList vbs
+  let v ← pbDecodeAny vfs
+  some (key, v)
+
+private def pbDecodeAttributes (fs : List PbField) (number : Nat) :
+    Option (List (String × PbAny)) :=
+  (pbFields fs number).mapM pbDecodeKeyValueField
+
+private def pbAttr? (attrs : Option (List (String × PbAny))) (key : String) :
+    Option PbAny :=
+  match attrs with
+  | none => none
+  | some xs => (xs.find? (fun entry => entry.1 == key)).map (fun entry => entry.2)
+
+private def pbGetAny? (fs : List PbField) (number : Nat) : Option PbAny := do
+  let sub ← pbGetSub? fs number
+  pbDecodeAny sub
+
+private def pbFirstResourceInfo (bytes : ByteArray) (outer inner : Nat) :
+    Option (List PbField × List PbField) := do
+  let top ← pbDecode bytes
+  let groups ← pbSubFieldsList? top outer
+  let group ← groups[0]?
+  let resourceBytes ← pbAsBytes
+    (match pbSingleField? group 1 with
+     | some f => f
+     | none => { number := 1, wire := 2, value := .bytes [] })
+  let resourceFs ← pbDecodeList resourceBytes
+  let scopes ← pbSubFieldsList? group inner
+  let scopeContainer ← scopes[0]?
+  let scopeFs ← do
+    let rf ← match pbSingleField? scopeContainer 1 with
+      | some f => pure f
+      | none => pure ({ number := 1, wire := 2, value := .bytes [] } : PbField)
+    match pbAsBytes rf with
+    | some bs => pbDecodeList bs
+    | none => pure []
+  pure (resourceFs, scopeFs)
+
+private def pbTraceFirstSpan (bytes : ByteArray) : Option (List PbField) := do
+  let top ← pbDecode bytes
+  let rss ← pbSubFieldsList? top 1
+  let rs ← rss[0]?
+  let scs ← pbSubFieldsList? rs 2
+  let sc ← scs[0]?
+  let spans ← pbSubFieldsList? sc 2
+  spans[0]?
+
+private def pbTraceResourceFs (bytes : ByteArray) : Option (List PbField) := do
+  let top ← pbDecode bytes
+  let rss ← pbSubFieldsList? top 1
+  let rs ← rss[0]?
+  pbGetSub? rs 1
+
+private def pbTraceScopeFs (bytes : ByteArray) : Option (List PbField) := do
+  let top ← pbDecode bytes
+  let rss ← pbSubFieldsList? top 1
+  let rs ← rss[0]?
+  let scs ← pbSubFieldsList? rs 2
+  let sc ← scs[0]?
+  pbGetSub? sc 1
+
+private def pbTraceSpans (bytes : ByteArray) : Option (List (List PbField)) := do
+  let top ← pbDecode bytes
+  let rss ← pbSubFieldsList? top 1
+  let rs ← rss[0]?
+  let scs ← pbSubFieldsList? rs 2
+  let sc ← scs[0]?
+  pbSubFieldsList? sc 2
+
+private def pbLogFirstRecord (bytes : ByteArray) : Option (List PbField) := do
+  let top ← pbDecode bytes
+  let rls ← pbSubFieldsList? top 1
+  let rl ← rls[0]?
+  let sls ← pbSubFieldsList? rl 2
+  let sl ← sls[0]?
+  let recs ← pbSubFieldsList? sl 2
+  recs[0]?
+
+private def pbLogResourceFs (bytes : ByteArray) : Option (List PbField) := do
+  let top ← pbDecode bytes
+  let rls ← pbSubFieldsList? top 1
+  let rl ← rls[0]?
+  pbGetSub? rl 1
+
+private def pbLogScopeFs (bytes : ByteArray) : Option (List PbField) := do
+  let top ← pbDecode bytes
+  let rls ← pbSubFieldsList? top 1
+  let rl ← rls[0]?
+  let sls ← pbSubFieldsList? rl 2
+  let sl ← sls[0]?
+  pbGetSub? sl 1
+
+private def pbMetricFirstMetric (bytes : ByteArray) : Option (List PbField) := do
+  let top ← pbDecode bytes
+  let rms ← pbSubFieldsList? top 1
+  let rm ← rms[0]?
+  let sms ← pbSubFieldsList? rm 2
+  let sm ← sms[0]?
+  let ms ← pbSubFieldsList? sm 2
+  ms[0]?
+
+private def pbMetricResourceFs (bytes : ByteArray) : Option (List PbField) := do
+  let top ← pbDecode bytes
+  let rms ← pbSubFieldsList? top 1
+  let rm ← rms[0]?
+  pbGetSub? rm 1
+
+private def pbMetricScopeFs (bytes : ByteArray) : Option (List PbField) := do
+  let top ← pbDecode bytes
+  let rms ← pbSubFieldsList? top 1
+  let rm ← rms[0]?
+  let sms ← pbSubFieldsList? rm 2
+  let sm ← sms[0]?
+  pbGetSub? sm 1
+
+end PcProtoOracle
+
+open PcProtoOracle
+
+private def pc2TraceId : Otel.TraceId := ⟨1, 2⟩
+private def pc2SpanId : Otel.SpanId := ⟨3⟩
+
+private def pc2Env : List (String × String) :=
+  [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
+  , ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+  , ("OTEL_EXPORTER_OTLP_TIMEOUT", "1234")
+  , ("OTEL_EXPORTER_OTLP_HEADERS", "X-Config=yes") ]
+
+private def pc2CtEnv : List (String × String) :=
+  [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
+  , ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+  , ("OTEL_EXPORTER_OTLP_TIMEOUT", "1234")
+  , ("OTEL_EXPORTER_OTLP_HEADERS",
+      "Content-Type=application/custom,X-A=1,content-type=text/plain,X-B=2") ]
+
+private def pc2Metric : Otel.MetricData :=
+  .sum { name := "pc2-metric"
+         points :=
+           [{ timeUnixNano := 40
+              value := .int 5
+              attributes := [("route", Otel.Value.string "/orders")] }] }
+
+private def checkPc2TraceBody (h : Harness) (label : String) (body : ByteArray) :
+    IO Unit := do
+  match pbTraceFirstSpan body with
+  | none =>
+      check h s!"{label} decodes trace protobuf wire body" false
+        "could not locate ResourceSpans/ScopeSpans/Span"
+  | some sp =>
+      let expectedTid := pbTraceIdBytes phSpan.ctx.traceId
+      let expectedSid := pbSpanIdBytes phSpan.ctx.spanId
+      let tidOk := pbGetBytes? sp 1 == some expectedTid
+      let sidOk := pbGetBytes? sp 2 == some expectedSid
+      let nameOk := pbGetString? sp 5 == some phSpan.name
+      check h s!"{label} affirmative control decoder extracts traceId/spanId/name"
+        (tidOk && sidOk && nameOk)
+      checkEq h s!"{label} traceId exact 16 BE bytes"
+        (pbGetBytes? sp 1) (some expectedTid)
+      checkEq h s!"{label} spanId exact 8 BE bytes"
+        (pbGetBytes? sp 2) (some expectedSid)
+      checkEq h s!"{label} span name" (pbGetString? sp 5) (some phSpan.name)
+      checkEq h s!"{label} span kind varint"
+        ((pbGetVarint? sp 6).map UInt64.toNat) (some 1)
+      checkEq h s!"{label} startTimeUnixNano fixed64"
+        ((pbGetFixed64? sp 7).map UInt64.toNat) (some phSpan.startUnixNano)
+      checkEq h s!"{label} endTimeUnixNano fixed64"
+        ((pbGetFixed64? sp 8).map UInt64.toNat) (some phSpan.endUnixNano)
+      check h s!"{label} status submessage field 15 present"
+        ((pbGetSub? sp 15).isSome)
+      check h s!"{label} parentSpanId field 4 absent"
+        (!pbHasField sp 4)
+
+private def checkPc2LogBody (h : Harness) (label : String) (body : ByteArray) :
+    IO Unit := do
+  match pbLogFirstRecord body with
+  | none =>
+      check h s!"{label} decodes log protobuf wire body" false
+        "could not locate ResourceLogs/ScopeLogs/LogRecord"
+  | some rec =>
+      let bodyOk := pbGetAny? rec 5 == some (PbAny.str "ph-log")
+      let severityOk :=
+        pbGetVarint? rec 2 == some 9 && pbGetString? rec 3 == some "INFO"
+      check h s!"{label} affirmative control decoder extracts body and severity"
+        (bodyOk && severityOk)
+      checkEq h s!"{label} timeUnixNano fixed64"
+        ((pbGetFixed64? rec 1).map UInt64.toNat) (some phLog.timeUnixNano)
+      checkEq h s!"{label} severityNumber varint 9"
+        (pbGetVarint? rec 2) (some 9)
+      checkEq h s!"{label} severityText UTF-8"
+        (pbGetString? rec 3) (some "INFO")
+      checkEq h s!"{label} body AnyValue oneof is field 1 stringValue"
+        ((pbGetSub? rec 5).map pbAllFieldNumbers) (some [1])
+      checkEq h s!"{label} body stringValue"
+        (pbGetAny? rec 5) (some (PbAny.str "ph-log"))
+      checkEq h s!"{label} observedTimeUnixNano fixed64"
+        ((pbGetFixed64? rec 11).map UInt64.toNat) (some phLog.observedTimeUnixNano)
+      check h s!"{label} span context fields 9 and 10 absent"
+        (!pbHasField rec 9 && !pbHasField rec 10)
+
+private def checkPc2MetricBody (h : Harness) (label : String) (body : ByteArray) :
+    IO Unit := do
+  match pbMetricFirstMetric body with
+  | none =>
+      check h s!"{label} decodes metric protobuf wire body" false
+        "could not locate ResourceMetrics/ScopeMetrics/Metric"
+  | some m =>
+      checkEq h s!"{label} metric name" (pbGetString? m 1) (some "pc2-metric")
+      let sumFs? := pbGetSub? m 7
+      check h s!"{label} selected data oneof field 7 Sum present" sumFs?.isSome
+      check h s!"{label} gauge and histogram fields absent"
+        (!pbHasField m 5 && !pbHasField m 9)
+      match sumFs? with
+      | none => pure ()
+      | some sumFs =>
+          checkEq h s!"{label} sum aggregationTemporality cumulative 2"
+            (pbGetVarint? sumFs 2) (some 2)
+          checkEq h s!"{label} sum isMonotonic true 1"
+            (pbGetVarint? sumFs 3) (some 1)
+          match pbSubFieldsList? sumFs 1 with
+          | none =>
+              check h s!"{label} sum data points decode" false "missing field 1"
+          | some dps =>
+              checkEq h s!"{label} sum has one data point" dps.length 1
+              match dps with
+              | [dp] =>
+                  checkEq h s!"{label} data point timeUnixNano fixed64"
+                    ((pbGetFixed64? dp 3).map UInt64.toNat) (some 40)
+                  checkEq h s!"{label} data point asInt sfixed64 value"
+                    (pbGetFixed64? dp 6) (some 5)
+                  check h s!"{label} data point asInt wire type is fixed64"
+                    ((pbSingleField? dp 6).map (fun f => f.wire) == some 1)
+                  checkEq h s!"{label} data point attributes preserved"
+                    (pbDecodeAttributes dp 7)
+                    (some [("route", PbAny.str "/orders")])
+                  let metricOk :=
+                    pbGetString? m 1 == some "pc2-metric" &&
+                      pbGetFixed64? dp 6 == some 5
+                  check h s!"{label} affirmative control decoder extracts metric name and point"
+                    metricOk
+              | _ => pure ()
+
+private def checkPc2Signal {α : Type} (h : Harness) (signal expectedUrl : String)
+    (records : List α)
+    (build : Otel.Config → Tr → Except Otel.ExportError (Otel.Exporter α))
+    (decodeCheck : String → ByteArray → IO Unit) : IO Unit := do
+  let parsed := Otel.Config.parse pc2Env
+  let requests ← IO.mkRef ([] : List HttpReq)
+  let transport := recordingTransport requests
+    (fun _ => pure (Except.ok ({ status := 200 } : HttpResp)))
+  match build parsed.config transport with
+  | Except.error e =>
+      check h s!"PC2 {signal} protobuf exporter constructs" false (errText e)
+  | Except.ok exporter =>
+      match ← exporter.export records with
+      | Except.error e =>
+          check h s!"PC2 {signal} nonempty protobuf export succeeds" false (errText e)
+      | Except.ok () =>
+          let reqs ← requests.get
+          checkEq h s!"PC2 {signal} nonempty protobuf batch sends one request"
+            reqs.length 1
+          match reqs with
+          | [req] =>
+              checkEq h s!"PC2 {signal} method is POST" req.method "POST"
+              checkEq h s!"PC2 {signal} url is configured signal endpoint"
+                req.url expectedUrl
+              checkEq h s!"PC2 {signal} timeout is configured 1234"
+                req.timeoutMs 1234
+              checkEq h s!"PC2 {signal} default protobuf Content-Type precedes configured headers"
+                req.headers
+                [("Content-Type", "application/x-protobuf"), ("X-Config", "yes")]
+              decodeCheck s!"PC2 {signal}" req.body.toUTF8
+          | _ => pure ()
+          requests.set []
+          match ← exporter.export [] with
+          | Except.error e =>
+              check h s!"PC2 {signal} empty protobuf batch export succeeds" false
+                (errText e)
+          | Except.ok () =>
+              let emptyReqs ← requests.get
+              checkEq h s!"PC2 {signal} empty batch sends one request"
+                emptyReqs.length 1
+              match emptyReqs with
+              | [req] =>
+                  checkEq h s!"PC2 {signal} empty batch body is zero bytes"
+                    req.body.toUTF8.size 0
+                  checkEq h s!"PC2 {signal} empty batch timeout unchanged"
+                    req.timeoutMs 1234
+                  checkEq h s!"PC2 {signal} empty batch headers unchanged"
+                    req.headers
+                    [("Content-Type", "application/x-protobuf"), ("X-Config", "yes")]
+              | _ => pure ()
+
+  let ctParsed := Otel.Config.parse pc2CtEnv
+  checkEq h s!"PC2 {signal} configured Content-Type env parsed without warnings"
+    ctParsed.warnings ([] : List Otel.Warning)
+  let ctRequests ← IO.mkRef ([] : List HttpReq)
+  let ctTransport := recordingTransport ctRequests
+    (fun _ => pure (Except.ok ({ status := 200 } : HttpResp)))
+  match build ctParsed.config ctTransport with
+  | Except.error e =>
+      check h s!"PC2 {signal} configured Content-Type exporter constructs" false
+        (errText e)
+  | Except.ok exporter =>
+      match ← exporter.export records with
+      | Except.error e =>
+          check h s!"PC2 {signal} configured Content-Type export succeeds" false
+            (errText e)
+      | Except.ok () =>
+          let reqs ← ctRequests.get
+          checkEq h s!"PC2 {signal} configured Content-Type sends one request"
+            reqs.length 1
+          match reqs with
+          | [req] =>
+              checkEq h s!"PC2 {signal} configured Content-Type kept once in order"
+                req.headers
+                [ ("Content-Type", "application/custom"), ("X-A", "1"), ("X-B", "2") ]
+              checkEq h s!"PC2 {signal} configured Content-Type timeout unchanged"
+                req.timeoutMs 1234
+              decodeCheck s!"PC2 {signal} configured Content-Type body"
+                req.body.toUTF8
+          | _ => pure ()
+
+private def checkPc2Errors {α : Type} (h : Harness) (signal : String)
+    (records : List α)
+    (build : Otel.Config → Tr → Except Otel.ExportError (Otel.Exporter α)) :
+    IO Unit := do
+  let parsed := Otel.Config.parse pc2Env
+  let runWith (reply : HttpReq → IO (Except Otel.ExportError HttpResp)) :
+      IO (Except Otel.ExportError Unit) := do
+    let requests ← IO.mkRef ([] : List HttpReq)
+    let transport := recordingTransport requests reply
+    match build parsed.config transport with
+    | Except.error e => pure (Except.error e)
+    | Except.ok exporter => exporter.export records
+  for status in [200, 204] do
+    let res ← runWith fun _ =>
+      pure (Except.ok ({ status := status } : HttpResp))
+    match res with
+    | Except.ok () =>
+        check h s!"PC2 {signal} protobuf {status} returns ok" true
+    | Except.error e =>
+        check h s!"PC2 {signal} protobuf {status} returns ok" false (errText e)
+  let res503 ← runWith fun _ =>
+    pure (Except.ok ({ status := 503, body := "busy" } : HttpResp))
+  match res503 with
+  | Except.ok () =>
+      check h s!"PC2 {signal} protobuf 503 is an error" false "returned ok"
+  | Except.error e =>
+      checkEq h s!"PC2 {signal} protobuf 503 operation is export"
+        e.operation "export"
+      checkEq h s!"PC2 {signal} protobuf 503 status preserved"
+        e.status (some 503)
+      check h s!"PC2 {signal} protobuf 503 message names HTTP failure"
+        (e.message.contains "HTTP" && e.message.contains "failed")
+        s!"message was '{e.message}'"
+      checkEq h s!"PC2 {signal} protobuf 503 details carry response body"
+        e.details "busy"
+  let resTransport ← runWith fun _ =>
+    pure (Except.error
+      { operation := "transport", message := "boom", details := "d",
+        status := some 7 })
+  match resTransport with
+  | Except.ok () =>
+      check h s!"PC2 {signal} protobuf transport error surfaces" false
+        "returned ok"
+  | Except.error e =>
+      checkEq h s!"PC2 {signal} protobuf transport error operation becomes export"
+        e.operation "export"
+      checkEq h s!"PC2 {signal} protobuf transport error preserves message"
+        e.message "boom"
+      checkEq h s!"PC2 {signal} protobuf transport error preserves details"
+        e.details "d"
+      checkEq h s!"PC2 {signal} protobuf transport error preserves status"
+        e.status (some 7)
+  let resThrow ← runWith fun _ => throw (IO.userError "wire down")
+  match resThrow with
+  | Except.ok () =>
+      check h s!"PC2 {signal} protobuf thrown transport error surfaces" false
+        "returned ok"
+  | Except.error e =>
+      checkEq h s!"PC2 {signal} protobuf thrown error operation is export"
+        e.operation "export"
+      checkEq h s!"PC2 {signal} protobuf thrown error has no status"
+        e.status (none : Option Nat)
+      check h s!"PC2 {signal} protobuf thrown error message names signal and transport"
+        (e.message.contains signal && e.message.contains "transport")
+        s!"message was '{e.message}'"
+      check h s!"PC2 {signal} protobuf thrown error details include cause"
+        (e.details.contains "wire down") s!"details was '{e.details}'"
+
+private def checkPc2Install (h : Harness) : IO Unit := do
+  let parsed := Otel.Config.parse pc2Env
+  checkEq h "PC2 install parsed warnings empty"
+    parsed.warnings ([] : List Otel.Warning)
+  for (sigLabel, sc) in
+      ([("traces", parsed.config.traces), ("logs", parsed.config.logs),
+        ("metrics", parsed.config.metrics)] : List (String × Otel.SignalConfig)) do
+    check h s!"PC2 install {sigLabel} parsed protocol accepted non-json"
+      (acceptedNonJson sc.protocol) s!"protocol was {reprStr sc.protocol}"
+    check h s!"PC2 install {sigLabel} parsed protocol is not httpJson"
+      (sc.protocol != .httpJson) s!"protocol was {reprStr sc.protocol}"
+  let requests ← IO.mkRef ([] : List HttpReq)
+  let warns ← IO.mkRef ([] : List String)
+  let failures ← IO.mkRef ([] : List Otel.ExportFailure)
+  let manualClock ← Otel.Testing.ManualClock.new 0 0
+  let transport := recordingTransport requests
+    (fun _ => pure (Except.ok ({ status := 200 } : HttpResp)))
+  let opts : Otel.Install.Options :=
+    { clock := manualClock.clock
+      transport := transport
+      errorReporter := fun failure => failures.modify (· ++ [failure])
+      newTraceId := pure pc2TraceId
+      newSpanId := pure pc2SpanId
+      warn := fun message => warns.modify (· ++ [message]) }
+  let bundle ← Otel.Install.installFromParseResult parsed opts
+  checkEq h "PC2 install bundle warnings empty"
+    bundle.warnings ([] : List Otel.Install.InstallWarning)
+  checkEq h "PC2 install warn sink receives no messages"
+    (← warns.get) ([] : List String)
+  checkEq h "PC2 install active signals all three"
+    bundle.activeSignals
+    ([Otel.Signal.traces, Otel.Signal.logs, Otel.Signal.metrics] : List Otel.Signal)
+  check h "PC2 install bundle is active not inert" (!bundle.isInert)
+  let drained ← runBounded bundle.shutdown 3000
+  check h "PC2 install bundle shutdown completes bounded" drained.isSome
+
+private def checkPc2 (h : Harness) : IO Unit := do
+  checkPc2Install h
+  checkPc2Signal h "traces" "http://127.0.0.1:4318/v1/traces" [phSpan]
+    (fun cfg transport => Otel.Export.OtlpHttp.tracesExporter cfg transport)
+    (checkPc2TraceBody h)
+  checkPc2Signal h "logs" "http://127.0.0.1:4318/v1/logs" [phLog]
+    (fun cfg transport => Otel.Export.OtlpHttp.logsExporter cfg transport)
+    (checkPc2LogBody h)
+  checkPc2Signal h "metrics" "http://127.0.0.1:4318/v1/metrics" [pc2Metric]
+    (fun cfg transport => Otel.Export.OtlpHttp.metricsExporter cfg transport)
+    (checkPc2MetricBody h)
+  checkPc2Errors h "traces" [phSpan]
+    (fun cfg transport => Otel.Export.OtlpHttp.tracesExporter cfg transport)
+  checkPc2Errors h "logs" [phLog]
+    (fun cfg transport => Otel.Export.OtlpHttp.logsExporter cfg transport)
+  checkPc2Errors h "metrics" [pc2Metric]
+    (fun cfg transport => Otel.Export.OtlpHttp.metricsExporter cfg transport)
+
+/-! PC3 — Binary-safe loopback HTTP/1.1 collector for all three `http/protobuf` signals. -/
+
+private structure Pc3Captured where
+  method : String
+  path : String
+  head : String
+  body : ByteArray
+
+private partial def pc3ReadRequest (client : Std.Async.TCP.Socket.Client)
+    (buf : ByteArray) : IO (String × ByteArray) := do
+  match findHeaderEnd buf 0 with
+  | none =>
+      match ← Std.Async.Async.block
+          (Std.Async.TCP.Socket.Client.recv? client 4096) with
+      | some chunk => pc3ReadRequest client (buf ++ chunk)
+      | none => throw (IO.userError "connection closed before request headers")
+  | some headerEnd =>
+      let headBytes := buf.extract 0 headerEnd
+      let head ←
+        match String.fromUTF8? headBytes with
+        | some s => pure s
+        | none => throw (IO.userError "request headers are not valid UTF-8")
+      let need := (parseContentLength head).getD 0
+      if buf.size >= headerEnd + need then
+        let bodyBytes := buf.extract headerEnd (headerEnd + need)
+        pure (head, bodyBytes)
+      else
+        match ← Std.Async.Async.block
+            (Std.Async.TCP.Socket.Client.recv? client 4096) with
+        | some chunk => pc3ReadRequest client (buf ++ chunk)
+        | none => throw (IO.userError "connection closed before request body")
+
+private def pc3HasLine (head line : String) : Bool :=
+  (head.splitOn "\r\n").any (fun l => l == line)
+
+private def pc3InsertString (s : String) : List String → List String
+  | [] => [s]
+  | x :: xs =>
+      if (compare s x) != .gt then s :: x :: xs
+      else x :: pc3InsertString s xs
+
+private def pc3SortStrings (xs : List String) : List String :=
+  xs.foldl (fun acc s => pc3InsertString s acc) []
+
+private def pc3AwaitRequests (requests : IO.Ref (List Pc3Captured)) (count : Nat)
+    (timeoutMs : Nat := 3000) : IO (List Pc3Captured) := do
+  let mut waited := 0
+  let mut reqs ← requests.get
+  while reqs.length < count && waited < timeoutMs do
+    IO.sleep 5
+    waited := waited + 5
+    reqs ← requests.get
+  pure reqs
+
+private def pc3TraceId : Otel.TraceId :=
+  ⟨0x80ff01fe0203fd04, 0x0506fb0708fc0b0a⟩
+
+private def pc3SpanId : Otel.SpanId := ⟨0x8f0e0d0c0b0a0908⟩
+
+private def pc3ServiceName : String := "pc3-service"
+private def pc3SpanStart : Nat := 1700000000000000100
+private def pc3SpanEnd : Nat := 1700000000000000200
+private def pc3LogTime : Nat := 1700000000000000300
+private def pc3MetricTime : Nat := 1700000000000000400
+private def pc3MetricStart : Nat := 1700000000000000000
+
+private def checkPc3Resource (h : Harness) (label : String)
+    (resFsOpt : Option (List PbField)) : IO Unit := do
+  match resFsOpt with
+  | none =>
+      check h s!"{label} resource envelope present" false "missing resource submessage"
+  | some resFs =>
+      let attrs := pbDecodeAttributes resFs 1
+      checkEq h s!"{label} resource service.name"
+        (pbAttr? attrs "service.name") (some (PbAny.str pc3ServiceName))
+      checkEq h s!"{label} resource telemetry.sdk.name"
+        (pbAttr? attrs "telemetry.sdk.name") (some (PbAny.str "leanin-otel"))
+      checkEq h s!"{label} resource telemetry.sdk.language"
+        (pbAttr? attrs "telemetry.sdk.language") (some (PbAny.str "lean"))
+      checkEq h s!"{label} resource telemetry.sdk.version"
+        (pbAttr? attrs "telemetry.sdk.version") (some (PbAny.str "0.1.0"))
+
+private def checkPc3Scope (h : Harness) (label : String)
+    (scopeFsOpt : Option (List PbField)) : IO Unit := do
+  match scopeFsOpt with
+  | none =>
+      check h s!"{label} scope envelope present" false "missing scope submessage"
+  | some scopeFs =>
+      checkEq h s!"{label} scope name" (pbGetString? scopeFs 1) (some "leanin-otel")
+      checkEq h s!"{label} scope version" (pbGetString? scopeFs 2) (some "0.1.0")
+
+private def checkPc3TraceBody (h : Harness) (label : String) (body : ByteArray) :
+    IO Unit := do
+  match pbDecode body with
+  | none =>
+      check h s!"{label} decodes raw trace protobuf body" false "wire decode failed"
+  | some top =>
+      checkEq h s!"{label} top-level ResourceSpans count"
+        (pbFields top 1).length 1
+      checkPc3Resource h label (pbTraceResourceFs body)
+      checkPc3Scope h label (pbTraceScopeFs body)
+      match pbTraceSpans body with
+      | none =>
+          check h s!"{label} span envelope present" false "missing span list"
+      | some spans =>
+          checkEq h s!"{label} span count" spans.length 1
+          match spans with
+          | [sp] =>
+              let expectedTid := pbTraceIdBytes pc3TraceId
+              let expectedSid := pbSpanIdBytes pc3SpanId
+              let tidOk := pbGetBytes? sp 1 == some expectedTid
+              let sidOk := pbGetBytes? sp 2 == some expectedSid
+              let nameOk := pbGetString? sp 5 == some "pc3-span"
+              check h s!"{label} affirmative control decoder extracts traceId/spanId/name"
+                (tidOk && sidOk && nameOk)
+              check h s!"{label} traceId fixture contains bytes >= 0x80"
+                (expectedTid.any (fun b => b.toNat >= 0x80))
+              checkEq h s!"{label} traceId exact 16 BE bytes"
+                (pbGetBytes? sp 1) (some expectedTid)
+              checkEq h s!"{label} spanId exact 8 BE bytes"
+                (pbGetBytes? sp 2) (some expectedSid)
+              checkEq h s!"{label} span name" (pbGetString? sp 5) (some "pc3-span")
+              checkEq h s!"{label} span kind internal varint"
+                ((pbGetVarint? sp 6).map UInt64.toNat) (some 1)
+              checkEq h s!"{label} startTimeUnixNano fixed64"
+                ((pbGetFixed64? sp 7).map UInt64.toNat) (some pc3SpanStart)
+              checkEq h s!"{label} endTimeUnixNano fixed64"
+                ((pbGetFixed64? sp 8).map UInt64.toNat) (some pc3SpanEnd)
+              match pbGetSub? sp 15 with
+              | none =>
+                  check h s!"{label} status submessage field 15 present" false
+                    "missing status"
+              | some statusFs =>
+                  checkEq h s!"{label} status code ok is 1"
+                    (pbGetVarint? statusFs 3) (some 1)
+                  checkEq h s!"{label} status message"
+                    (pbGetString? statusFs 2) (some "done")
+              check h s!"{label} parentSpanId field 4 absent" (!pbHasField sp 4)
+          | _ => pure ()
+
+private def checkPc3LogBody (h : Harness) (label : String) (body : ByteArray) :
+    IO Unit := do
+  match pbDecode body with
+  | none =>
+      check h s!"{label} decodes raw log protobuf body" false "wire decode failed"
+  | some top =>
+      checkEq h s!"{label} top-level ResourceLogs count"
+        (pbFields top 1).length 1
+      checkPc3Resource h label (pbLogResourceFs body)
+      checkPc3Scope h label (pbLogScopeFs body)
+      match pbLogFirstRecord body with
+      | none =>
+          check h s!"{label} log record present" false "missing log record"
+      | some rec =>
+          let bodyOk := pbGetAny? rec 5 == some (PbAny.str "pc3-log")
+          let severityOk :=
+            pbGetVarint? rec 2 == some 9 && pbGetString? rec 3 == some "INFO"
+          check h s!"{label} affirmative control decoder extracts body and severity"
+            (bodyOk && severityOk)
+          checkEq h s!"{label} timeUnixNano fixed64"
+            ((pbGetFixed64? rec 1).map UInt64.toNat) (some pc3LogTime)
+          checkEq h s!"{label} observedTimeUnixNano fixed64"
+            ((pbGetFixed64? rec 11).map UInt64.toNat) (some pc3LogTime)
+          checkEq h s!"{label} severityNumber varint 9"
+            (pbGetVarint? rec 2) (some 9)
+          checkEq h s!"{label} severityText UTF-8"
+            (pbGetString? rec 3) (some "INFO")
+          checkEq h s!"{label} body AnyValue oneof is field 1 stringValue"
+            ((pbGetSub? rec 5).map pbAllFieldNumbers) (some [1])
+          checkEq h s!"{label} body stringValue"
+            (pbGetAny? rec 5) (some (PbAny.str "pc3-log"))
+          check h s!"{label} span context fields 9 and 10 absent"
+            (!pbHasField rec 9 && !pbHasField rec 10)
+
+private def checkPc3MetricBody (h : Harness) (label : String) (body : ByteArray) :
+    IO Unit := do
+  match pbDecode body with
+  | none =>
+      check h s!"{label} decodes raw metric protobuf body" false "wire decode failed"
+  | some top =>
+      checkEq h s!"{label} top-level ResourceMetrics count"
+        (pbFields top 1).length 1
+      checkPc3Resource h label (pbMetricResourceFs body)
+      checkPc3Scope h label (pbMetricScopeFs body)
+      match pbMetricFirstMetric body with
+      | none =>
+          check h s!"{label} metric present" false "missing metric"
+      | some m =>
+          checkEq h s!"{label} metric name" (pbGetString? m 1) (some "pc3-metric")
+          let sumFs? := pbGetSub? m 7
+          check h s!"{label} selected data oneof field 7 Sum present" sumFs?.isSome
+          check h s!"{label} gauge and histogram fields absent"
+            (!pbHasField m 5 && !pbHasField m 9)
+          match sumFs? with
+          | none => pure ()
+          | some sumFs =>
+              checkEq h s!"{label} sum aggregationTemporality cumulative 2"
+                (pbGetVarint? sumFs 2) (some 2)
+              checkEq h s!"{label} sum isMonotonic true 1"
+                (pbGetVarint? sumFs 3) (some 1)
+              match pbSubFieldsList? sumFs 1 with
+              | none =>
+                  check h s!"{label} sum data points decode" false "missing field 1"
+              | some dps =>
+                  checkEq h s!"{label} sum has one data point" dps.length 1
+                  match dps with
+                  | [dp] =>
+                      checkEq h s!"{label} data point timeUnixNano fixed64"
+                        ((pbGetFixed64? dp 3).map UInt64.toNat) (some pc3MetricTime)
+                      checkEq h s!"{label} data point startUnixNano fixed64"
+                        ((pbGetFixed64? dp 2).map UInt64.toNat) (some pc3MetricStart)
+                      checkEq h s!"{label} data point asInt sfixed64 value"
+                        (pbGetFixed64? dp 6) (some 7)
+                      checkEq h s!"{label} data point attributes preserved"
+                        (pbDecodeAttributes dp 7)
+                        (some [("route", PbAny.str "/orders")])
+                      let metricOk :=
+                        pbGetString? m 1 == some "pc3-metric" &&
+                          pbGetFixed64? dp 6 == some 7
+                      check h s!"{label} affirmative control decoder extracts metric name and point"
+                        metricOk
+                  | _ => pure ()
+
+private def checkPc3 (h : Harness) : IO Unit := do
+  let (server, port) ← startServer
+  let stop ← IO.mkRef false
+  let requests ← IO.mkRef ([] : List Pc3Captured)
+  let serverTask ← IO.asTask do
+    let mut handled := 0
+    while handled < 8 && !(← stop.get) do
+      match ← Std.Async.TCP.Socket.Server.tryAccept server with
+      | none => IO.sleep 1
+      | some client =>
+          let (head, body) ← pc3ReadRequest client ByteArray.empty
+          let firstLine := (head.splitOn "\r\n").headD ""
+          match firstLine.splitOn " " with
+          | method :: target :: _ =>
+              requests.modify (· ++
+                [{ method := method, path := target, head := head, body := body }])
+              let raw :=
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+              Std.Async.Async.block
+                (Std.Async.TCP.Socket.Client.send client raw.toUTF8)
+              Std.Async.Async.block
+                (Std.Async.TCP.Socket.Client.shutdown client)
+              handled := handled + 1
+          | _ => throw (IO.userError "malformed HTTP request line")
+  try
+    let env : List (String × String) :=
+      [ ("OTEL_EXPORTER_OTLP_ENDPOINT", s!"http://127.0.0.1:{port.toNat}")
+      , ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+      , ("OTEL_SERVICE_NAME", pc3ServiceName)
+      , ("OTEL_BSP_SCHEDULE_DELAY", "0")
+      , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
+    let parsed := Otel.Config.parse env
+    let failures ← IO.mkRef ([] : List Otel.ExportFailure)
+    let warns ← IO.mkRef ([] : List String)
+    let manualClock ← Otel.Testing.ManualClock.new pc3MetricStart 0
+    let opts : Otel.Install.Options :=
+      { clock := manualClock.clock
+        transport := Otel.Export.Transport.defaultTransport
+        errorReporter := fun failure => failures.modify (· ++ [failure])
+        newTraceId := pure pc3TraceId
+        newSpanId := pure pc3SpanId
+        warn := fun message => warns.modify (· ++ [message]) }
+    let bundle ← Otel.Install.installFromParseResult parsed opts
+    checkEq h "PC3 parse warnings empty"
+      parsed.warnings ([] : List Otel.Warning)
+    for (sigLabel, sc) in
+        ([("traces", parsed.config.traces), ("logs", parsed.config.logs),
+          ("metrics", parsed.config.metrics)] : List (String × Otel.SignalConfig)) do
+      check h s!"PC3 parsed {sigLabel} protocol accepted non-json"
+        (acceptedNonJson sc.protocol) s!"protocol was {reprStr sc.protocol}"
+      check h s!"PC3 parsed {sigLabel} protocol is not httpJson"
+        (sc.protocol != .httpJson) s!"protocol was {reprStr sc.protocol}"
+    checkEq h "PC3 bundle warnings empty"
+      bundle.warnings ([] : List Otel.Install.InstallWarning)
+    checkEq h "PC3 warn sink receives no messages"
+      (← warns.get) ([] : List String)
+    checkEq h "PC3 active signals all three"
+      bundle.activeSignals
+      ([Otel.Signal.traces, Otel.Signal.logs, Otel.Signal.metrics] : List Otel.Signal)
+    check h "PC3 bundle is active not inert" (!bundle.isInert)
+
+    let _ ← manualClock.setUnixNanos pc3SpanStart
+    let span ← bundle.tracer.startSpan "pc3-span"
+    let _ ← manualClock.setUnixNanos pc3SpanEnd
+    span.setStatus { code := .ok, message := "done" }
+    span.endSpan
+    let _ ← manualClock.setUnixNanos pc3LogTime
+    Otel.Logger.info bundle.logger (Otel.Value.string "pc3-log")
+    let counter ← bundle.meter.counter "pc3-metric" {}
+    counter.addInt 7 [("route", Otel.Value.string "/orders")]
+    let _ ← manualClock.setUnixNanos pc3MetricTime
+    let drained ← runBounded bundle.shutdown 5000
+    check h "PC3 shutdown completes bounded" drained.isSome
+    checkEq h "PC3 no export failures reported"
+      (← failures.get) ([] : List Otel.ExportFailure)
+
+    let awaited ← runBounded (pc3AwaitRequests requests 3 3000) 4000
+    let reqs := match awaited with
+      | some rs => rs
+      | none => []
+    check h "PC3 collector received exactly three requests"
+      (awaited.isSome && reqs.length == 3)
+      s!"awaited settled: {awaited.isSome}, captured: {reqs.length}"
+    check h "PC3 every request method is POST"
+      (reqs.all (fun req => req.method == "POST"))
+    checkEq h "PC3 request paths are exactly traces logs metrics"
+      (pc3SortStrings (reqs.map (·.path)))
+      ["/v1/logs", "/v1/metrics", "/v1/traces"]
+    check h "PC3 request heads carry loopback Host, protobuf Content-Type, exact Content-Length, Connection close and HTTP/1.1 POST line"
+      (reqs.all fun req =>
+        req.head.startsWith s!"POST {req.path} HTTP/1.1\r\n" &&
+          pc3HasLine req.head s!"Host: 127.0.0.1:{port.toNat}" &&
+          pc3HasLine req.head "Content-Type: application/x-protobuf" &&
+          pc3HasLine req.head s!"Content-Length: {req.body.size}" &&
+          pc3HasLine req.head "Connection: close" &&
+          req.head.endsWith "\r\n\r\n")
+    check h "PC3 captured bodies are nonempty raw bytes"
+      (reqs.all (fun req => req.body.size > 0))
+    match reqs.find? (fun req => req.path == "/v1/traces") with
+    | none =>
+        check h "PC3 traces request captured" false "no /v1/traces request"
+    | some req => checkPc3TraceBody h "PC3 traces" req.body
+    match reqs.find? (fun req => req.path == "/v1/logs") with
+    | none =>
+        check h "PC3 logs request captured" false "no /v1/logs request"
+    | some req => checkPc3LogBody h "PC3 logs" req.body
+    match reqs.find? (fun req => req.path == "/v1/metrics") with
+    | none =>
+        check h "PC3 metrics request captured" false "no /v1/metrics request"
+    | some req => checkPc3MetricBody h "PC3 metrics" req.body
+  finally
+    stop.set true
+    let _ ← awaitTask serverTask 3000
+
 def checkOtlpHttp (h : Harness) : IO Unit := do
   checkPh1 h
   checkPh2 h
@@ -538,5 +1613,7 @@ def checkOtlpHttp (h : Harness) : IO Unit := do
   checkPh4 h
   checkPh5 h
   checkPh6 h
+  checkPc2 h
+  checkPc3 h
 
 end OtelTest

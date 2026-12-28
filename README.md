@@ -13,8 +13,9 @@ metrics for LeanIn programs, and the third is an optional gRPC client package:
   - LeanIn ambient-context integration (`Otel.LeanIn`): span combinators, W3C header
     propagation helpers, pinned combinators and a service handler wrapper.
 - the root `leanin-otel` package provides the SDK and depends on `leanin-otel-api`:
-  - OTLP/JSON encoders (`Otel.Otlp`, `Otel.Json`) and OTLP/JSON-over-HTTP, console, flat-JSON
-    and rotating JSONL file exporters;
+  - OTLP encoders (`Otel.Otlp` for JSON and `Otel.Otlp.Protobuf` for proto3 wire format) and
+    OTLP-over-HTTP (`http/json` and `http/protobuf`), console, flat-JSON and rotating JSONL
+    file exporters;
   - the bounded, background export queue implementation with explicit `flush` and `shutdown`
     (`Otel.Export`, including `ExportQueue.create`);
   - environment configuration and resource detection (`Otel.Config`, `Otel.Resource`);
@@ -319,7 +320,7 @@ approximated.
 | Variable | Default | Semantics |
 | --- | --- | --- |
 | `OTEL_SDK_DISABLED` | `false` | Case-insensitive `true`/`false`; invalid nonempty value warns (`invalidBool`) and uses `false`. When true, installation creates no exporters or workers, returns inert handles, emits one `sdkDisabled` warning and no `noExporter` warning. |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/json` | Case-insensitive; only `http/json` is supported. Any other nonempty value (for example `http/protobuf` or `grpc`) warns (`unsupportedProtocol`) and removes the `otlp` exporter from every signal that inherits it; no approximation or fallback occurs. |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/json` | Case-insensitive after trimming; `http/json` and `http/protobuf` are supported. Any other nonempty value (for example `grpc`) warns (`unsupportedProtocol`) with a message naming both supported protocols (`supported: http/json, http/protobuf`) and removes the `otlp` exporter from every signal that inherits it while non-OTLP exporters are preserved; no approximation or fallback occurs. |
 | `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | inherits generic | Signal-specific override of the OTLP protocol for traces; same values and warning behavior. |
 | `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL` | inherits generic | Signal-specific override of the OTLP protocol for logs. |
 | `OTEL_EXPORTER_OTLP_METRICS_PROTOCOL` | inherits generic | Signal-specific override of the OTLP protocol for metrics. |
@@ -335,7 +336,7 @@ approximated.
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | unset | Nonempty trace-specific endpoint, used exactly as written (no path appended) and overrides the generic endpoint for traces; enables traces only unless other signals are configured. Present-but-empty counts as unset. |
 | `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | unset | Nonempty log-specific endpoint, used exactly as written; overrides the generic endpoint for logs and enables logs only unless other signals are configured. |
 | `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | unset | Nonempty metric-specific endpoint, used exactly as written; overrides the generic endpoint for metrics and enables metrics only unless other signals are configured. |
-| `OTEL_TRACES_EXPORTER` | endpoint-gated `otlp` / none | Comma-separated, case-insensitive exporter list for traces: `none`, `otlp`, `console`, `flat`, `file`. Empty/unset defaults to `[otlp]` when the resolved trace endpoint is set, otherwise no exporter. An explicit list overrides the endpoint-gated default. Unknown tokens warn (`unsupportedExporter`) and are ignored. Duplicates are collapsed preserving first order. `none` alone yields no exporter and no warning; `none` combined with other tokens warns (`conflictingExporterNone`) and yields no exporter. `otlp` requires a resolved endpoint and `http/json` (missing endpoint warns `missingOtlpEndpoint` and removes it; unsupported protocol removes it). |
+| `OTEL_TRACES_EXPORTER` | endpoint-gated `otlp` / none | Comma-separated, case-insensitive exporter list for traces: `none`, `otlp`, `console`, `flat`, `file`. Empty/unset defaults to `[otlp]` when the resolved trace endpoint is set, otherwise no exporter. An explicit list overrides the endpoint-gated default. Unknown tokens warn (`unsupportedExporter`) and are ignored. Duplicates are collapsed preserving first order. `none` alone yields no exporter and no warning; `none` combined with other tokens warns (`conflictingExporterNone`) and yields no exporter. `otlp` requires a resolved endpoint and a supported protocol (`http/json` or `http/protobuf`); missing endpoint warns `missingOtlpEndpoint` and removes it; unsupported protocol removes `otlp` while preserving non-OTLP exporters. |
 | `OTEL_LOGS_EXPORTER` | endpoint-gated `otlp` / none | Same exporter-list semantics for logs. |
 | `OTEL_METRICS_EXPORTER` | endpoint-gated `otlp` / none | Same exporter-list semantics for metrics. |
 | `OTEL_BSP_MAX_QUEUE_SIZE` | `2048` | Positive integer capacity of each signal's pending export queue. Invalid (non-decimal or zero) warns (`invalidNumber`) and uses `2048`. When pending records reach the capacity, the newest record is dropped and `overflowDrops` is incremented. |
@@ -359,9 +360,14 @@ Installation builds exporters in the configured list order for each active signa
 
 - `otlp` builds `Otel.Export.OtlpHttp.tracesExporter`/`logsExporter`/`metricsExporter` with
   the configured endpoint, headers, timeout and `Options.transport`, with the signal marked
-  enabled. It requires an endpoint and `http/json`. If the protocol is unsupported, installation
-  emits `unsupportedProtocol` and omits it; if construction refuses (for example missing
-  endpoint), it emits `exporterRefused` and omits it.
+  enabled. It requires an endpoint and a supported protocol (`http/json` or `http/protobuf`).
+  With `http/json` the body is the JSON OTLP payload and the default `Content-Type` is
+  `application/json`; with `http/protobuf` the body is proto3 wire bytes for
+  `ExportTraceServiceRequest`/`ExportLogsServiceRequest`/`ExportMetricsServiceRequest` and the
+  default `Content-Type` is `application/x-protobuf`. A configured `Content-Type` (matched
+  case-insensitively) is kept once and no default is added. If the protocol is unsupported,
+  installation emits `unsupportedProtocol` and omits it; if construction refuses (for example
+  missing endpoint), it emits `exporterRefused` and omits it.
 - `console` builds the console exporter with `config.console.format` (`pretty`, `otlp` or
   `flat`) and `Options.consoleWrite`. Empty batches write nothing; `otlp` writes one JSON
   payload line, `flat` writes one flat JSON row per record/point, and `pretty` writes one
@@ -384,19 +390,23 @@ signal is inert. All signals left inert are grouped into one `noExporter` warnin
 
 The primary deployment is an OpenTelemetry Collector sidecar. Configure the sidecar's OTLP
 HTTP receiver (typically listening on port `4318` for HTTP) and include traces, logs and
-metrics pipelines fed from that receiver. The SDK sends OTLP/JSON over HTTP/1.1:
+metrics pipelines fed from that receiver. The SDK sends OTLP over HTTP/1.1 using either
+`http/json` (default) or `http/protobuf`:
 
 - method `POST`;
 - URLs `http://localhost:4318/v1/traces`, `http://localhost:4318/v1/logs` and
   `http://localhost:4318/v1/metrics` when `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`;
   a signal-specific endpoint is used exactly as written;
-- `Content-Type: application/json`;
-
-  bodies are JSON OTLP payloads (`resourceSpans`/`scopeSpans`/`spans`,
-  `resourceLogs`/`scopeLogs`/`logRecords`, `resourceMetrics`/`scopeMetrics`/`metrics`), not
-  protobuf;
+- body: for `http/json`, a JSON OTLP payload (`resourceSpans`/`scopeSpans`/`spans`,
+  `resourceLogs`/`scopeLogs`/`logRecords`, `resourceMetrics`/`scopeMetrics`/`metrics`); for
+  `http/protobuf`, the proto3 wire-format bytes of `ExportTraceServiceRequest`,
+  `ExportLogsServiceRequest` or `ExportMetricsServiceRequest` for traces, logs or metrics
+  (an empty batch is a zero-byte body);
+- `Content-Type`: `application/json` by default for `http/json` and
+  `application/x-protobuf` by default for `http/protobuf`;
 - signal headers from `OTEL_EXPORTER_OTLP_HEADERS` plus the signal-specific overrides, with
-  the default `Content-Type: application/json` added unless configured;
+  the protocol's default `Content-Type` prepended unless a configured `Content-Type`
+  (matched case-insensitively) is present; a configured `Content-Type` is kept once in place;
 - per-request timeout from `OTEL_EXPORTER_OTLP_TIMEOUT` / signal-specific overrides (applied
   by the default transport as a total connect/send/receive timeout; `0` disables it).
 
@@ -632,9 +642,11 @@ attributes `[]`).
 
 ## Limits
 
-- **Protocol:** only OTLP/JSON over HTTP (`http/json`) is implemented by the root SDK.
-  `http/protobuf` and OTLP/gRPC are not supported; an unsupported protocol produces a warning
-  and disables the affected OTLP signal rather than approximating it.
+- **Protocol:** OTLP over HTTP/1.1 supports both `http/json` (default) and `http/protobuf`
+  (proto3 wire format for traces, logs and metrics). OTLP/gRPC and TLS are not implemented;
+  the protobuf encoder is pure Lean and adds no gRPC or TLS dependency. An unsupported
+  protocol value produces a warning and omits the affected OTLP exporter rather than
+  approximating it.
 - **Default transport:** plain `http://` only, with host restricted to IPv4 literals or
   `localhost` (resolved to `127.0.0.1`). There is no default HTTPS, DNS hostname, IPv6 or
   userinfo support; other schemes and hosts require an injected
@@ -692,6 +704,20 @@ in `test/OtelTest.lean`: `foundation`, `conventions`, `export`, `testing`, `otlp
   fixture is a separate Lake package, built with
   `cd test/api-consumer && nix develop ../.. -c lake build`, and is not part of the `test/`
   executable.
+- `test/OtelTest/Otlp.lean` checks JSON rendering and the OTLP/JSON encoder goldens, and
+  checks `Otel.Otlp.Protobuf.encodeTraces`/`encodeLogs`/`encodeMetrics` against an
+  independent test-side protobuf wire decoder for traces, logs and sum/gauge/histogram
+  metrics, including grouping, packed fields, oneof/optional-field presence, zero-byte empty
+  input and the protobuf module's `Otel.Data`-only import.
+- `test/OtelTest/Config.lean` covers environment parsing and warnings, including acceptance
+  of `http/json` and `http/protobuf` (generic, trimmed/case-insensitive and signal-specific
+  overrides), the unsupported-protocol warning naming both supported protocols, and
+  removal of `otlp` while preserving non-OTLP exporters.
+- `test/OtelTest/OtlpHttp.lean` drives the OTLP/HTTP exporters with a recording transport and
+  a binary-safe loopback HTTP/1.1 collector, checking JSON and protobuf request URLs,
+  content types, configured-header deduplication, exact body bytes (including zero-byte
+  empty protobuf batches), error mapping and protobuf bodies decoded by an independent
+  protobuf wire decoder for all three signals.
 - `test/OtelTest/Install.lean` drives `Otel.Install` deterministically with parsed environment
   lists, a recording `Transport` fake, a `consoleWrite` sink, a `ManualClock`, fixed
   trace/span id draws and captured warnings/failures. It covers bundle composition, disabled

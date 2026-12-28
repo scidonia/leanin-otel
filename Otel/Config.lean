@@ -19,6 +19,7 @@ inductive ExporterKind where
 /-- An effective OTLP wire protocol. -/
 inductive Protocol where
   | httpJson
+  | httpProtobuf
   | unsupported (name : String)
   deriving Repr, BEq, Inhabited
 
@@ -198,7 +199,7 @@ private def unsupportedProtocolWarning (var value : String) : Warning :=
   { code := .unsupportedProtocol
     «variable» := var
     value := value
-    message := s!"{var}: unsupported protocol '{value}'; OTLP disabled (only http/json is supported)" }
+    message := s!"{var}: unsupported protocol '{value}'; OTLP disabled (supported: http/json, http/protobuf)" }
 
 private def missingOtlpEndpointWarning (var : String) : Warning :=
   { code := .missingOtlpEndpoint
@@ -264,6 +265,7 @@ private def parseProtocolVar (var : String) (raw : Option String) :
   | some t =>
       let low := t.toLower
       if low == "http/json" then (some .httpJson, [])
+      else if low == "http/protobuf" then (some .httpProtobuf, [])
       else (some (.unsupported low), [unsupportedProtocolWarning var t])
 
 private def parseHeadersVar (var : String) (raw : Option String) :
@@ -452,6 +454,7 @@ private def filterExporters (exporterVariable : String) (requested : List Export
   let afterProtocol :=
     match protocol with
     | .httpJson => requested
+    | .httpProtobuf => requested
     | .unsupported _ => requested.filter (fun e => e != .otlp)
   if afterProtocol.any (fun e => e == .otlp) && endpoint.isNone then
     (afterProtocol.filter (fun e => e != .otlp), [missingOtlpEndpointWarning exporterVariable])
