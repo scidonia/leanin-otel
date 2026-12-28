@@ -315,6 +315,10 @@ gate `nix develop -c lake build && nix develop -c lake test`.
     {
       "interface": "API",
       "commit": "1302091330a88926f8bda4f9fca7d34b0f8ead45"
+    },
+    {
+      "interface": "GLOBAL",
+      "commit": "b99355e2b82fc42727ac8028f51d111419db7829"
     }
   ],
   "items": [
