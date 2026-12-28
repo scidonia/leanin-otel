@@ -129,7 +129,7 @@ private def buildExporters {α : Type} (signal : Signal) (config : Config)
         match signalConfig.protocol with
         | .unsupported name =>
             warnings := warnings ++ [.unsupportedProtocol signal name]
-        | .httpJson =>
+        | .httpJson | .httpProtobuf =>
             let effective := setSignalEnabled config signal true
             match otlp effective with
             | .ok exporter => built := built ++ [exporter]
