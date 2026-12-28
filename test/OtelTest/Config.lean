@@ -104,7 +104,7 @@ private def checkCfg1 (h : Harness) : IO Unit := do
       [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318"),
        ("OTEL_TRACES_EXPORTER", raw)]
     checkEq h s!"CFG1 traces exporter {label} with generic endpoint falls back to otlp"
-      rGen.config.traces.exporters ([.otlp] : List Exporter)
+      rGen.config.traces.exporters ([.otlp] : List ExporterKind)
     check h s!"CFG1 traces exporter {label} with generic endpoint enables traces"
       rGen.config.traces.enabled
     checkEq h s!"CFG1 traces exporter {label} with generic endpoint no warnings"
@@ -139,7 +139,7 @@ private def checkCfg2 (h : Harness) : IO Unit := do
         [("traces", r.config.traces), ("logs", r.config.logs),
          ("metrics", r.config.metrics)] do
       checkEq h s!"CFG2 {label} {sigLabel} exporters"
-        sig.exporters ([.otlp] : List Exporter)
+        sig.exporters ([.otlp] : List ExporterKind)
       check h s!"CFG2 {label} {sigLabel} enabled" sig.enabled
     checkEq h s!"CFG2 {label} emits no warnings" r.warnings ([] : List Warning)
   for sigVar in
@@ -153,7 +153,7 @@ private def checkCfg2 (h : Harness) : IO Unit := do
         else if sigVar == "OTEL_LOGS_EXPORTER" then r.config.logs
         else r.config.metrics
       checkEq h s!"CFG2 {sigVar} {label} endpoint-gated default exporter"
-        sig.exporters ([.otlp] : List Exporter)
+        sig.exporters ([.otlp] : List ExporterKind)
       check h s!"CFG2 {sigVar} {label} enabled" sig.enabled
       checkEq h s!"CFG2 {sigVar} {label} no warnings"
         r.warnings ([] : List Warning)
@@ -173,7 +173,7 @@ private def checkCfg3 (h : Harness) : IO Unit := do
   for (sigLabel, sig) in
       [("traces", r1.config.traces), ("logs", r1.config.logs),
        ("metrics", r1.config.metrics)] do
-    checkEq h s!"CFG3 {sigLabel} exporters" sig.exporters ([.otlp] : List Exporter)
+    checkEq h s!"CFG3 {sigLabel} exporters" sig.exporters ([.otlp] : List ExporterKind)
     check h s!"CFG3 {sigLabel} enabled" sig.enabled
   checkEq h "CFG3 case1 no warnings" r1.warnings ([] : List Warning)
 
@@ -181,17 +181,17 @@ private def checkCfg3 (h : Harness) : IO Unit := do
   checkEq h "CFG3 logs-only traces endpoint none"
     r2.config.traces.endpoint (none : Option String)
   checkEq h "CFG3 logs-only traces exporters empty"
-    r2.config.traces.exporters ([] : List Exporter)
+    r2.config.traces.exporters ([] : List ExporterKind)
   check h "CFG3 logs-only traces disabled" (!r2.config.traces.enabled)
   checkEq h "CFG3 logs-only logs endpoint"
     r2.config.logs.endpoint (some "http://logs:4318/ingest")
   checkEq h "CFG3 logs-only logs exporters"
-    r2.config.logs.exporters ([.otlp] : List Exporter)
+    r2.config.logs.exporters ([.otlp] : List ExporterKind)
   check h "CFG3 logs-only logs enabled" r2.config.logs.enabled
   checkEq h "CFG3 logs-only metrics endpoint none"
     r2.config.metrics.endpoint (none : Option String)
   checkEq h "CFG3 logs-only metrics exporters empty"
-    r2.config.metrics.exporters ([] : List Exporter)
+    r2.config.metrics.exporters ([] : List ExporterKind)
   check h "CFG3 logs-only metrics disabled" (!r2.config.metrics.enabled)
   checkEq h "CFG3 logs-only no warnings" r2.warnings ([] : List Warning)
 
@@ -217,7 +217,7 @@ private def checkCfg3 (h : Harness) : IO Unit := do
   checkEq h "CFG3 non-default exporter keeps metrics endpoint"
     r4.config.metrics.endpoint (some "http://m:4318/ep")
   checkEq h "CFG3 non-default exporter metrics exporters"
-    r4.config.metrics.exporters ([.console] : List Exporter)
+    r4.config.metrics.exporters ([.console] : List ExporterKind)
   check h "CFG3 non-default exporter metrics enabled" r4.config.metrics.enabled
   checkEq h "CFG3 non-default exporter no warnings" r4.warnings ([] : List Warning)
 
@@ -230,12 +230,12 @@ private def checkCfg3 (h : Harness) : IO Unit := do
   checkEq h "CFG3 whitespace specific no warnings"
     r5.warnings ([] : List Warning)
 
-/-! CFG4 — Exporter lists: ordering, dedup, unknown, none, conflict, missing endpoint. -/
+/-! CFG4 — ExporterKind lists: ordering, dedup, unknown, none, conflict, missing endpoint. -/
 
 private def checkCfg4 (h : Harness) : IO Unit := do
   let r1 := parseEnv [("OTEL_TRACES_EXPORTER", "console,flat,file")]
   checkEq h "CFG4 explicit exporter order"
-    r1.config.traces.exporters ([.console, .flat, .file] : List Exporter)
+    r1.config.traces.exporters ([.console, .flat, .file] : List ExporterKind)
   check h "CFG4 explicit exporters enabled" r1.config.traces.enabled
   checkEq h "CFG4 explicit exporters no warnings" r1.warnings ([] : List Warning)
 
@@ -243,7 +243,7 @@ private def checkCfg4 (h : Harness) : IO Unit := do
     [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://e:4318"),
      ("OTEL_LOGS_EXPORTER", " OTLP , console , otlp ")]
   checkEq h "CFG4 trimmed lowercased dedup exporters"
-    r2.config.logs.exporters ([.otlp, .console] : List Exporter)
+    r2.config.logs.exporters ([.otlp, .console] : List ExporterKind)
   check h "CFG4 dedup exporters enabled" r2.config.logs.enabled
   checkEq h "CFG4 dedup exporters no warnings" r2.warnings ([] : List Warning)
 
@@ -251,7 +251,7 @@ private def checkCfg4 (h : Harness) : IO Unit := do
     [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://e:4318"),
      ("OTEL_METRICS_EXPORTER", "otlp,bogus")]
   checkEq h "CFG4 known token kept beside unknown"
-    r3.config.metrics.exporters ([.otlp] : List Exporter)
+    r3.config.metrics.exporters ([.otlp] : List ExporterKind)
   check h "CFG4 known token enabled" r3.config.metrics.enabled
   checkEq h "CFG4 unknown exporter warning exact"
     r3.warnings
@@ -262,7 +262,7 @@ private def checkCfg4 (h : Harness) : IO Unit := do
     [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://e:4318"),
      ("OTEL_TRACES_EXPORTER", "bogus")]
   checkEq h "CFG4 all-unknown exporter yields empty list"
-    r4.config.traces.exporters ([] : List Exporter)
+    r4.config.traces.exporters ([] : List ExporterKind)
   check h "CFG4 all-unknown exporter disabled" (!r4.config.traces.enabled)
   checkEq h "CFG4 all-unknown exporter no endpoint fallback and no missing warning"
     r4.warnings
@@ -271,13 +271,13 @@ private def checkCfg4 (h : Harness) : IO Unit := do
 
   let r5 := parseEnv [("OTEL_TRACES_EXPORTER", "none")]
   checkEq h "CFG4 none alone yields no exporters"
-    r5.config.traces.exporters ([] : List Exporter)
+    r5.config.traces.exporters ([] : List ExporterKind)
   check h "CFG4 none alone disabled" (!r5.config.traces.enabled)
   checkEq h "CFG4 none alone no warnings" r5.warnings ([] : List Warning)
 
   let r6a := parseEnv [("OTEL_TRACES_EXPORTER", "none,console")]
   checkEq h "CFG4 none conflict traces no exporters"
-    r6a.config.traces.exporters ([] : List Exporter)
+    r6a.config.traces.exporters ([] : List ExporterKind)
   check h "CFG4 none conflict traces disabled" (!r6a.config.traces.enabled)
   checkEq h "CFG4 none conflict traces warning exact"
     r6a.warnings
@@ -285,7 +285,7 @@ private def checkCfg4 (h : Harness) : IO Unit := do
       "OTEL_TRACES_EXPORTER: 'none' cannot be combined with other exporters; no exporters enabled"]
   let r6b := parseEnv [("OTEL_LOGS_EXPORTER", "console,none")]
   checkEq h "CFG4 none conflict logs no exporters"
-    r6b.config.logs.exporters ([] : List Exporter)
+    r6b.config.logs.exporters ([] : List ExporterKind)
   check h "CFG4 none conflict logs disabled" (!r6b.config.logs.enabled)
   checkEq h "CFG4 none conflict logs warning exact"
     r6b.warnings
@@ -294,7 +294,7 @@ private def checkCfg4 (h : Harness) : IO Unit := do
 
   let r7 := parseEnv [("OTEL_TRACES_EXPORTER", "otlp")]
   checkEq h "CFG4 otlp without endpoint removed"
-    r7.config.traces.exporters ([] : List Exporter)
+    r7.config.traces.exporters ([] : List ExporterKind)
   check h "CFG4 otlp without endpoint disabled" (!r7.config.traces.enabled)
   checkEq h "CFG4 otlp without endpoint warning exact"
     r7.warnings
@@ -303,7 +303,7 @@ private def checkCfg4 (h : Harness) : IO Unit := do
 
   let r8 := parseEnv [("OTEL_TRACES_EXPORTER", "otlp,console")]
   checkEq h "CFG4 otlp removed while console remains"
-    r8.config.traces.exporters ([.console] : List Exporter)
+    r8.config.traces.exporters ([.console] : List ExporterKind)
   check h "CFG4 console remains enabled" r8.config.traces.enabled
   checkEq h "CFG4 mixed missing endpoint warning exact"
     r8.warnings
@@ -312,13 +312,13 @@ private def checkCfg4 (h : Harness) : IO Unit := do
 
   let r9 := parseEnv [("OTEL_METRICS_EXPORTER", ",console,,flat,")]
   checkEq h "CFG4 empty exporter tokens ignored"
-    r9.config.metrics.exporters ([.console, .flat] : List Exporter)
+    r9.config.metrics.exporters ([.console, .flat] : List ExporterKind)
   check h "CFG4 trimmed commas enabled" r9.config.metrics.enabled
   checkEq h "CFG4 trimmed commas no warnings" r9.warnings ([] : List Warning)
 
   let r10 := parseEnv [("OTEL_LOGS_EXPORTER", "console,unknown,console")]
   checkEq h "CFG4 repeated known token deduplicated"
-    r10.config.logs.exporters ([.console] : List Exporter)
+    r10.config.logs.exporters ([.console] : List ExporterKind)
   check h "CFG4 repeated known token enabled" r10.config.logs.enabled
   checkEq h "CFG4 unknown token between duplicates warns once"
     r10.warnings
@@ -335,11 +335,11 @@ private def checkCfg5 (h : Harness) : IO Unit := do
      ("OTEL_METRICS_EXPORTER", "flat")]
   check h "CFG5 sdk disabled true" r1.config.sdkDisabled
   checkEq h "CFG5 traces exporters preserved"
-    r1.config.traces.exporters ([.console] : List Exporter)
+    r1.config.traces.exporters ([.console] : List ExporterKind)
   checkEq h "CFG5 logs exporters preserved"
-    r1.config.logs.exporters ([.file] : List Exporter)
+    r1.config.logs.exporters ([.file] : List ExporterKind)
   checkEq h "CFG5 metrics exporters preserved"
-    r1.config.metrics.exporters ([.flat] : List Exporter)
+    r1.config.metrics.exporters ([.flat] : List ExporterKind)
   check h "CFG5 traces disabled" (!r1.config.traces.enabled)
   check h "CFG5 logs disabled" (!r1.config.logs.enabled)
   check h "CFG5 metrics disabled" (!r1.config.metrics.enabled)
@@ -355,11 +355,11 @@ private def checkCfg5 (h : Harness) : IO Unit := do
   checkEq h "CFG5 disabled with endpoint metrics endpoint"
     r2.config.metrics.endpoint (some "http://e:4318/v1/metrics")
   checkEq h "CFG5 disabled with endpoint traces exporters preserved"
-    r2.config.traces.exporters ([.otlp] : List Exporter)
+    r2.config.traces.exporters ([.otlp] : List ExporterKind)
   checkEq h "CFG5 disabled with endpoint logs exporters preserved"
-    r2.config.logs.exporters ([.otlp] : List Exporter)
+    r2.config.logs.exporters ([.otlp] : List ExporterKind)
   checkEq h "CFG5 disabled with endpoint metrics exporters preserved"
-    r2.config.metrics.exporters ([.otlp] : List Exporter)
+    r2.config.metrics.exporters ([.otlp] : List ExporterKind)
   check h "CFG5 disabled with endpoint traces disabled" (!r2.config.traces.enabled)
   check h "CFG5 disabled with endpoint logs disabled" (!r2.config.logs.enabled)
   check h "CFG5 disabled with endpoint metrics disabled" (!r2.config.metrics.enabled)
@@ -412,7 +412,7 @@ private def checkCfg6 (h : Harness) : IO Unit := do
        ("metrics", r1.config.metrics)] do
     checkEq h s!"CFG6 http/json {sigLabel} protocol" sig.protocol .httpJson
     checkEq h s!"CFG6 http/json {sigLabel} exporters"
-      sig.exporters ([.otlp] : List Exporter)
+      sig.exporters ([.otlp] : List ExporterKind)
     check h s!"CFG6 http/json {sigLabel} enabled" sig.enabled
   checkEq h "CFG6 http/json no warnings" r1.warnings ([] : List Warning)
 
@@ -444,17 +444,17 @@ private def checkCfg6 (h : Harness) : IO Unit := do
   checkEq h "CFG6 generic grpc traces override protocol"
     r3b.config.traces.protocol .httpJson
   checkEq h "CFG6 generic grpc traces override exporters"
-    r3b.config.traces.exporters ([.otlp] : List Exporter)
+    r3b.config.traces.exporters ([.otlp] : List ExporterKind)
   check h "CFG6 generic grpc traces override enabled" r3b.config.traces.enabled
   checkEq h "CFG6 generic grpc logs protocol unsupported"
     r3b.config.logs.protocol (.unsupported "grpc")
   checkEq h "CFG6 generic grpc logs exporters empty"
-    r3b.config.logs.exporters ([] : List Exporter)
+    r3b.config.logs.exporters ([] : List ExporterKind)
   check h "CFG6 generic grpc logs disabled" (!r3b.config.logs.enabled)
   checkEq h "CFG6 generic grpc metrics protocol unsupported"
     r3b.config.metrics.protocol (.unsupported "grpc")
   checkEq h "CFG6 generic grpc metrics exporters empty"
-    r3b.config.metrics.exporters ([] : List Exporter)
+    r3b.config.metrics.exporters ([] : List ExporterKind)
   check h "CFG6 generic grpc metrics disabled" (!r3b.config.metrics.enabled)
   checkEq h "CFG6 generic grpc warning exact and no missing endpoint"
     r3b.warnings
@@ -468,13 +468,13 @@ private def checkCfg6 (h : Harness) : IO Unit := do
   checkEq h "CFG6 unsupported generic logs protocol"
     r4.config.logs.protocol (.unsupported "grpc")
   checkEq h "CFG6 unsupported generic logs console exporter preserved"
-    r4.config.logs.exporters ([.console] : List Exporter)
+    r4.config.logs.exporters ([.console] : List ExporterKind)
   check h "CFG6 unsupported generic logs enabled" r4.config.logs.enabled
   checkEq h "CFG6 unsupported generic traces exporters empty"
-    r4.config.traces.exporters ([] : List Exporter)
+    r4.config.traces.exporters ([] : List ExporterKind)
   check h "CFG6 unsupported generic traces disabled" (!r4.config.traces.enabled)
   checkEq h "CFG6 unsupported generic metrics exporters empty"
-    r4.config.metrics.exporters ([] : List Exporter)
+    r4.config.metrics.exporters ([] : List ExporterKind)
   checkEq h "CFG6 unsupported generic warning emitted once"
     r4.warnings
     [mkWarning .unsupportedProtocol "OTEL_EXPORTER_OTLP_PROTOCOL" "grpc"
@@ -486,19 +486,19 @@ private def checkCfg6 (h : Harness) : IO Unit := do
   checkEq h "CFG6 signal-specific unsupported metrics protocol"
     r5.config.metrics.protocol (.unsupported "http/protobuf")
   checkEq h "CFG6 signal-specific unsupported metrics exporters empty"
-    r5.config.metrics.exporters ([] : List Exporter)
+    r5.config.metrics.exporters ([] : List ExporterKind)
   check h "CFG6 signal-specific unsupported metrics disabled"
     (!r5.config.metrics.enabled)
   checkEq h "CFG6 signal-specific unsupported traces protocol"
     r5.config.traces.protocol .httpJson
   checkEq h "CFG6 signal-specific unsupported traces exporters"
-    r5.config.traces.exporters ([.otlp] : List Exporter)
+    r5.config.traces.exporters ([.otlp] : List ExporterKind)
   check h "CFG6 signal-specific unsupported traces enabled"
     r5.config.traces.enabled
   checkEq h "CFG6 signal-specific unsupported logs protocol"
     r5.config.logs.protocol .httpJson
   checkEq h "CFG6 signal-specific unsupported logs exporters"
-    r5.config.logs.exporters ([.otlp] : List Exporter)
+    r5.config.logs.exporters ([.otlp] : List ExporterKind)
   check h "CFG6 signal-specific unsupported logs enabled"
     r5.config.logs.enabled
   checkEq h "CFG6 signal-specific unsupported warning exact"
@@ -512,7 +512,7 @@ private def checkCfg6 (h : Harness) : IO Unit := do
   checkEq h "CFG6 unsupported no endpoint traces protocol"
     r6.config.traces.protocol (.unsupported "grpc")
   checkEq h "CFG6 unsupported no endpoint otlp removed by protocol step"
-    r6.config.traces.exporters ([] : List Exporter)
+    r6.config.traces.exporters ([] : List ExporterKind)
   check h "CFG6 unsupported no endpoint traces disabled" (!r6.config.traces.enabled)
   checkEq h "CFG6 unsupported no endpoint only protocol warning"
     r6.warnings
@@ -525,7 +525,7 @@ private def checkCfg6 (h : Harness) : IO Unit := do
   checkEq h "CFG6 non-otlp unsupported protocol exact"
     r7.config.logs.protocol (.unsupported "grpc")
   checkEq h "CFG6 non-otlp unsupported file exporter preserved"
-    r7.config.logs.exporters ([.file] : List Exporter)
+    r7.config.logs.exporters ([.file] : List ExporterKind)
   check h "CFG6 non-otlp unsupported enabled" r7.config.logs.enabled
   checkEq h "CFG6 non-otlp unsupported only protocol warning"
     r7.warnings
@@ -1173,18 +1173,18 @@ private def checkCfg16 (h : Harness) : IO Unit := do
     (!(parseEnv [("OTEL_SDK_DISABLED", "maybe")]).config.sdkDisabled)
   let rExp := parseEnv [("OTEL_TRACES_EXPORTER", "bogus")]
   checkEq h "CFG16 unsupportedExporter fallback exporters empty"
-    rExp.config.traces.exporters ([] : List Exporter)
+    rExp.config.traces.exporters ([] : List ExporterKind)
   check h "CFG16 unsupportedExporter fallback disabled"
     (!rExp.config.traces.enabled)
   let rNone := parseEnv [("OTEL_LOGS_EXPORTER", "none,console")]
   checkEq h "CFG16 conflictingExporterNone fallback exporters empty"
-    rNone.config.logs.exporters ([] : List Exporter)
+    rNone.config.logs.exporters ([] : List ExporterKind)
   let rProto := parseEnv [("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")]
   checkEq h "CFG16 unsupportedProtocol fallback protocol"
     rProto.config.traces.protocol (.unsupported "grpc")
   let rMissing := parseEnv [("OTEL_TRACES_EXPORTER", "otlp")]
   checkEq h "CFG16 missingOtlpEndpoint fallback exporters empty"
-    rMissing.config.traces.exporters ([] : List Exporter)
+    rMissing.config.traces.exporters ([] : List ExporterKind)
   let rDur := parseEnv [("OTEL_EXPORTER_OTLP_TIMEOUT", "bad")]
   checkEq h "CFG16 invalidDuration fallback timeout"
     rDur.config.traces.timeoutMs 10000
@@ -1261,7 +1261,7 @@ private def checkCfg17 (h : Harness) : IO Unit := do
   checkEq h "CFG17 compound traces protocol"
     rc.config.traces.protocol (.unsupported "grpc")
   checkEq h "CFG17 compound logs exporters empty"
-    rc.config.logs.exporters ([] : List Exporter)
+    rc.config.logs.exporters ([] : List ExporterKind)
   checkEq h "CFG17 compound batch queue fallback"
     rc.config.batch.maxQueueSize 2048
   checkEq h "CFG17 compound metric export interval fallback"

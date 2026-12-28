@@ -8,7 +8,7 @@ public section
 namespace Otel
 
 /-- A requested or resolved exporter family. `none` is only a parsed vocabulary token. -/
-inductive Exporter where
+inductive ExporterKind where
   | none
   | otlp
   | console
@@ -62,7 +62,7 @@ structure Warning where
 
 /-- Resolved configuration for one telemetry signal. -/
 structure SignalConfig where
-  exporters : List Exporter := []
+  exporters : List ExporterKind := []
   endpoint : Option String := none
   protocol : Protocol := .httpJson
   headers : List (String × String) := []
@@ -409,7 +409,7 @@ private def resolveEndpoint (specificRaw : Option String) (generic : Option Stri
       | some base => some (stripTrailingSlashes base ++ path)
       | none => none
 
-private def parseExporterToken? : String → Option Exporter
+private def parseExporterToken? : String → Option ExporterKind
   | "none" => some .none
   | "otlp" => some .otlp
   | "console" => some .console
@@ -418,7 +418,7 @@ private def parseExporterToken? : String → Option Exporter
   | _ => none
 
 private def parseExportersVar (var : String) (raw : Option String)
-    (endpoint : Option String) : List Exporter × List Warning :=
+    (endpoint : Option String) : List ExporterKind × List Warning :=
   match raw with
   | none => (if endpoint.isSome then [.otlp] else [], [])
   | some rawValue =>
@@ -447,8 +447,8 @@ private def parseExportersVar (var : String) (raw : Option String)
         else
           (list, ws)
 
-private def filterExporters (exporterVariable : String) (requested : List Exporter)
-    (endpoint : Option String) (protocol : Protocol) : List Exporter × List Warning :=
+private def filterExporters (exporterVariable : String) (requested : List ExporterKind)
+    (endpoint : Option String) (protocol : Protocol) : List ExporterKind × List Warning :=
   let afterProtocol :=
     match protocol with
     | .httpJson => requested
