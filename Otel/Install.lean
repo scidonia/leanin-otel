@@ -48,9 +48,10 @@ remove a newer installation; calling `Otel.Global.clearTelemetry` resets the slo
 queue, shuts down each active queue in canonical order, then clears the global slot if its
 generation still matches; repeated shutdown is idempotent.
 
-`Options.transport` defaults to `Otel.Export.Transport.defaultTransport`, the `sc-http-lean`
-`transport-std` adapter for OTLP/HTTP export, and remains the injectable HTTP transport seam for
-every OTLP/HTTP exporter installation.
+`Options.transport` defaults to `Otel.Export.Transport.defaultTransport`, the released
+`sc-http-lean` v0.34.2 `transport-std` adapter for OTLP/HTTP export (plain HTTP or verified-TLS
+HTTPS, per-signal exchange deadlines, optional CA file from the signal's `certificate`), and
+remains the injectable HTTP transport seam for every OTLP/HTTP exporter installation.
 -/
 
 

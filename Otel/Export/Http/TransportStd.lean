@@ -8,18 +8,19 @@ import Tls.Config
 import Std.Time
 
 /-!
-The default `Transport` backed by the released `sc-http-lean` `transport-std` adapter.
+The default `Transport` backed by the released `sc-http-lean` v0.34.2 `transport-std` adapter.
 
 Each call parses the request URL, method and headers into the shared `Http` values, carries the
 request body as its UTF-8 bytes, and drives one `TransportStd.exchange` exchange over
 `Std.Async`, collecting the response head and body chunks from `TransportStd.nextEvent`. A
-one-shot exchange is used for every request, with HTTP/1.1 selected and no ALPN offer. A positive
-`timeoutMs` becomes the exchange deadline (`0` disables the deadline), and `tlsCaFile` is passed
-to the adapter configuration.
+one-shot exchange is used for every request over plain `http://` or `https://`, with HTTP/1.1
+selected and no ALPN offer. HTTPS exchanges verify the server hostname and peer certificate
+against the platform trust store plus the optional PEM CA file from `tlsCaFile`. A positive
+`timeoutMs` maps to the exchange deadline (`0` disables the deadline).
 
 Every adapter failure is returned as a structured `ExportError` with `operation = "transport"` and
 `status = none`. The message names the failure class and the details carry the adapter error
-class and its detail.
+class and its detail; an expired deadline maps to a message naming `timed out`.
 -/
 
 

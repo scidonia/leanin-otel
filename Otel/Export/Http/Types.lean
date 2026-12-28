@@ -10,9 +10,11 @@ Transport-neutral values and the injectable transport seam for OTLP/HTTP export.
 implementation of `send`. This module carries no transport implementation and imports no network
 or TLS package, so the seam can be used and tested without the default adapter.
 
-Request and response bodies are UTF-8 strings. A positive `timeoutMs` bounds one exchange and
-`timeoutMs = 0` disables that timeout. `tlsCaFile` optionally names a PEM CA file passed to the
-transport; `none` supplies none.
+Request and response bodies are UTF-8 strings. A positive `timeoutMs` maps to the adapter's
+exchange deadline and `timeoutMs = 0` disables that deadline. `tlsCaFile` optionally names a PEM
+CA file path added to the adapter TLS trust configuration for `https://` requests; `none` uses
+only the platform trust store. HTTPS requests verify the server hostname and peer certificate
+against that trust configuration.
 -/
 
 public section
@@ -31,7 +33,7 @@ structure HttpRequest where
   body : String := ""
   /-- Total timeout in milliseconds; `0` disables the timeout. -/
   timeoutMs : Nat := 10000
-  /-- Optional PEM CA file path passed to the transport. -/
+  /-- Optional PEM CA file path passed to the adapter TLS configuration; `none` uses platform roots. -/
   tlsCaFile : Option String := none
   deriving Repr, BEq, Inhabited
 

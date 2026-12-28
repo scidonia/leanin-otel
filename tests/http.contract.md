@@ -46,3 +46,77 @@
 - The check prints `PASS <description>` for each satisfied relation and `FAIL <description>: <observed detail>` for each violated one, exiting 0 only when all relations hold and 1 otherwise; absent files and missing declarations are reported as failed assertions rather than parse or runtime errors. Each absence detector has a positive control against a synthetic probe in the same run.
 
 **Why.** The hand-written wire client is gone, the sc-http-lean adapter owns wire I/O, the seam is preserved, and the API package stays free of the transport dependency.
+
+### TLS1
+
+**Actor.** An OTLP/HTTP traces exporter user at the repository root.
+
+**Boundary.** The public `Otel.Config.parse` environment configuration and `Otel.Export.OtlpHttp.tracesExporter` default-transport export to the loopback TLS collector fixture `tests/http/tls_collector.py` (`ok` mode, `tests/http/certs/server.crt` and `tests/http/certs/server.key`, recording requests to a temporary JSONL file), driven by `tests/http/scenarios/tls_loopback.lean` with `TLS_SCENARIO=tls1`.
+
+**Given.** A checkout containing the collector fixture and `tests/http/certs/{ca.pem,server.crt,server.key}` (the leaf certificate has SAN `DNS:localhost` only), a fresh temporary output path, and the environment entries `OTEL_TRACES_EXPORTER=otlp`, `OTEL_EXPORTER_OTLP_ENDPOINT=https://localhost:<port>`, `OTEL_EXPORTER_OTLP_CERTIFICATE=tests/http/certs/ca.pem`, and `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`, where `<port>` is the loopback collector's ready address port.
+
+**When.** From the repository root, the driver runs the `tls1` scenario (`TLS_SCENARIO=tls1`) of `tests/http/scenarios/tls_loopback.lean` under `nix develop`, with a temporary merged directory of the root and `packages/api` `lib/lean` build trees prepended to `lake env printenv LEAN_PATH` and `--load-dynlib` for the `sc_tls` shared libraries (`libopenssl.so`, `libtls_Tls.so`).
+
+**Then.**
+
+- `Otel.Config.parse` reports no warnings, the parsed traces endpoint equals `https://localhost:<port>/v1/traces`, and the traces signal is enabled.
+- Exporting an empty trace batch through `Otel.Config.parse` + `Otel.Export.OtlpHttp.tracesExporter` with the default transport settles within a 5000 ms watchdog and returns `Except.ok ()`.
+- The collector's JSONL output contains exactly one captured request record.
+- That record's `method` is `POST`, `path` is `/v1/traces`, its `Host` header (case-insensitive lookup) equals `localhost:<port>`, its `Content-Type` header equals `application/json`, its `body` parses as JSON with a `resourceSpans` field, and its `bodyBytes` equals the UTF-8 byte length of `body`.
+
+**Why.** Proves CA trust from the certificate environment variable carries an empty traces export over HTTPS through the default transport to the collector.
+
+### TLS2
+
+**Actor.** An OTLP/HTTP traces exporter user at the repository root.
+
+**Boundary.** The public `Otel.Config.parse` and `Otel.Export.OtlpHttp.tracesExporter` default-transport export to one loopback TLS collector fixture `tests/http/tls_collector.py` (`ok` mode, `tests/http/certs/server.crt` and `tests/http/certs/server.key`, recording requests to a temporary JSONL file), driven by `tests/http/scenarios/tls_loopback.lean` with `TLS_SCENARIO=tls2`, first with endpoint `https://127.0.0.1:<port>` and then with endpoint `https://localhost:<port>`.
+
+**Given.** A checkout containing the collector fixture and `tests/http/certs/{ca.pem,server.crt,server.key}` (the leaf certificate has SAN `DNS:localhost` only), a fresh temporary output path, and both configurations carrying `OTEL_TRACES_EXPORTER=otlp`, `OTEL_EXPORTER_OTLP_CERTIFICATE=tests/http/certs/ca.pem`, and `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`.
+
+**When.** From the repository root, the driver runs the `tls2` scenario (`TLS_SCENARIO=tls2`) of `tests/http/scenarios/tls_loopback.lean` under `nix develop`, with a temporary merged directory of the root and `packages/api` `lib/lean` build trees prepended to `lake env printenv LEAN_PATH` and `--load-dynlib` for the `sc_tls` shared libraries (`libopenssl.so`, `libtls_Tls.so`).
+
+**Then.**
+
+- The mismatch export to `https://127.0.0.1:<port>` settles within a 5000 ms watchdog and returns a structured `ExportError` with `operation` equal to `export` and `status` equal to `none`, whose `message` or `details` names a TLS/verification failure and names the hostname/verification failure.
+- The collector's JSONL output records zero requests after the mismatch row.
+- The trusted control export to `https://localhost:<port>` settles within a 5000 ms watchdog and returns `Except.ok ()`.
+- The collector then records exactly one request, its `path` is `/v1/traces`, its `Host` header is `localhost:<port>`, and no recorded request has `Host` `127.0.0.1:<port>`.
+
+**Why.** Proves hostname verification rejects a certificate naming only `localhost` when addressed as `127.0.0.1`, while the same CA trust succeeds for `localhost`.
+
+### TLS3
+
+**Actor.** An OTLP/HTTP traces exporter user at the repository root.
+
+**Boundary.** The public `Otel.Config.parse` and `Otel.Export.OtlpHttp.tracesExporter` default-transport export to the loopback TLS collector fixture `tests/http/tls_collector.py` in `stall` mode (completes the TLS handshake, records the request, and never sends an HTTP response), driven by `tests/http/scenarios/tls_loopback.lean` with `TLS_SCENARIO=tls3`.
+
+**Given.** A checkout containing the collector fixture and `tests/http/certs/{ca.pem,server.crt,server.key}`, a fresh temporary output path, and the environment entries `OTEL_TRACES_EXPORTER=otlp`, `OTEL_EXPORTER_OTLP_ENDPOINT=https://localhost:<port>`, `OTEL_EXPORTER_OTLP_CERTIFICATE=tests/http/certs/ca.pem`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`, and `OTEL_EXPORTER_OTLP_TIMEOUT=150`.
+
+**When.** From the repository root, the driver runs the `tls3` scenario (`TLS_SCENARIO=tls3`) of `tests/http/scenarios/tls_loopback.lean` under `nix develop`, with a temporary merged directory of the root and `packages/api` `lib/lean` build trees prepended to `lake env printenv LEAN_PATH` and `--load-dynlib` for the `sc_tls` shared libraries (`libopenssl.so`, `libtls_Tls.so`).
+
+**Then.**
+
+- `Otel.Config.parse` reports no warnings and `config.traces.timeoutMs` equals `150`.
+- The export settles within a 5000 ms bounded watchdog and returns a structured `ExportError` (not success) with `operation` equal to `export` and `status` equal to `none`.
+- The error's `message` or `details` names a timeout/deadline (`timed out`, `timeout`, or `deadlineExpired` wording) and does not name a TLS/trust failure.
+
+**Why.** Proves the configured export deadline terminates a stalled TLS peer with a structured timeout error rather than a TLS or transport failure.
+
+### TLS4
+
+**Actor.** An OTLP/HTTP traces exporter user at the repository root.
+
+**Boundary.** The public `Otel.Config.parse` and `Otel.Export.OtlpHttp.tracesExporter` default-transport export to two loopback TLS collector fixtures `tests/http/tls_collector.py`, one in `status503` mode (returns HTTP 503 with body `busy` for every request) and one in `ok` mode (returns HTTP 200 `{}` for `/v1/traces`), each configured with `https://localhost:<port>`, `tests/http/certs/{server.crt,server.key}`, `OTEL_EXPORTER_OTLP_CERTIFICATE=tests/http/certs/ca.pem`, `OTEL_TRACES_EXPORTER=otlp`, and `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`, driven by `tests/http/scenarios/tls_loopback.lean` with `TLS_SCENARIO=tls4`.
+
+**Given.** A checkout containing the collector fixture and `tests/http/certs/{ca.pem,server.crt,server.key}`, and a fresh temporary output path for each collector's JSONL records.
+
+**When.** From the repository root, the driver runs the `tls4` scenario (`TLS_SCENARIO=tls4`) of `tests/http/scenarios/tls_loopback.lean` under `nix develop`, with a temporary merged directory of the root and `packages/api` `lib/lean` build trees prepended to `lake env printenv LEAN_PATH` and `--load-dynlib` for the `sc_tls` shared libraries (`libopenssl.so`, `libtls_Tls.so`).
+
+**Then.**
+
+- The 503 export settles within a 5000 ms bounded watchdog and returns a structured `ExportError` with `operation` equal to `export`, `status` equal to `some 503`, `message` containing `HTTP 503`, and `details` equal to `busy`.
+- The affirmative 200 control export returns `Except.ok ()`.
+- The control collector records exactly one request whose `path` is `/v1/traces`.
+
+**Why.** Proves a non-2xx response over the trusted TLS route maps to the structured export error with status and response body while a 200 response over the same route succeeds.

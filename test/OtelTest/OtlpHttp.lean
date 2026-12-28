@@ -1640,6 +1640,364 @@ private def checkPc3 (h : Harness) : IO Unit := do
     stop.set true
     let _ ← awaitTask serverTask 3000
 
+private abbrev TlsCollectorChild := IO.Process.Child
+  { stdin := .piped, stdout := .piped, stderr := .inherit }
+
+private structure TlsCollector where
+  child : TlsCollectorChild
+  port : UInt16
+  outPath : System.FilePath
+  stop : IO Unit
+
+private def repoRootPath : IO System.FilePath := do
+  let parent := System.FilePath.mk ".."
+  if ← System.FilePath.pathExists (parent / "lakefile.lean") then
+    pure parent
+  else
+    pure (System.FilePath.mk ".")
+
+private def tlsCaPath : IO String := do
+  let root ← repoRootPath
+  pure (root / "tests" / "http" / "certs" / "ca.pem").toString
+
+private def parseTlsReady (line : String) : Option (String × UInt16) :=
+  match Lean.Json.parse (line.trimAscii.toString) with
+  | .error _ => none
+  | .ok j =>
+      match j.getObjVal? "addr" with
+      | .error _ => none
+      | .ok v =>
+          match v.getStr? with
+          | .error _ => none
+          | .ok addr =>
+              match addr.splitOn ":" with
+              | [host, portRaw] =>
+                  match portRaw.toNat? with
+                  | some port =>
+                      if port > 0 && port <= 65535 then
+                        some (host, UInt16.ofNat port)
+                      else none
+                  | none => none
+              | _ => none
+
+private def abortTlsStart {α : Type} (child : TlsCollectorChild) (outPath : System.FilePath)
+    (message : String) : IO α := do
+  try child.kill catch _ => pure ()
+  let _ ← runBounded child.wait 2000
+  try IO.FS.removeFile outPath catch _ => pure ()
+  throw (IO.userError message)
+
+private def startTlsCollector (mode : String) : IO TlsCollector := do
+  let root ← repoRootPath
+  let script := (root / "tests" / "http" / "tls_collector.py").toString
+  let cert := (root / "tests" / "http" / "certs" / "server.crt").toString
+  let key := (root / "tests" / "http" / "certs" / "server.key").toString
+  let (outHandle, outPath) ← IO.FS.createTempFile
+  outHandle.flush
+  let child : TlsCollectorChild ← IO.Process.spawn {
+    cmd := "python3"
+    args := #["-B", script, "--cert", cert, "--key", key, "--mode", mode,
+      "--out", outPath.toString, "--watch-stdin"]
+    stdin := .piped
+    stdout := .piped
+    stderr := .inherit }
+  match ← runBounded child.stdout.getLine 5000 with
+  | none =>
+      abortTlsStart child outPath
+        s!"TLS collector ({mode}) did not print a ready line within 5000 ms"
+  | some line =>
+      match parseTlsReady line with
+      | none =>
+          abortTlsStart child outPath
+            s!"TLS collector ({mode}) printed an unparseable ready line: '{line}'"
+      | some (host, port) =>
+          if host != "127.0.0.1" then
+            abortTlsStart child outPath
+              s!"TLS collector ({mode}) bound unexpected host '{host}'"
+          else
+            let stop : IO Unit := do
+              try child.kill catch _ => pure ()
+              let _ ← runBounded child.wait 3000
+              pure ()
+            pure { child := child, port := port, outPath := outPath, stop := stop }
+
+private def withTlsCollector {α : Type} (mode : String) (body : TlsCollector → IO α) :
+    IO α := do
+  let c ← startTlsCollector mode
+  try
+    let result ← body c
+    try c.stop catch _ => pure ()
+    try IO.FS.removeFile c.outPath catch _ => pure ()
+    pure result
+  catch error =>
+    try c.stop catch _ => pure ()
+    try IO.FS.removeFile c.outPath catch _ => pure ()
+    throw error
+
+private def jField? (j : Lean.Json) (k : String) : Option Lean.Json :=
+  match j.getObjVal? k with
+  | .ok v => some v
+  | .error _ => none
+
+private def jStr? (j : Lean.Json) : Option String :=
+  match j.getStr? with
+  | .ok s => some s
+  | .error _ => none
+
+private def jArr? (j : Lean.Json) : Option (List Lean.Json) :=
+  match j.getArr? with
+  | .ok a => some a.toList
+  | .error _ => none
+
+private def jNat? (j : Lean.Json) : Option Nat :=
+  match j.getInt? with
+  | .ok n => if n < 0 then none else some n.toNat
+  | .error _ => none
+
+private def capturedString? (j : Lean.Json) (k : String) : Option String :=
+  (jField? j k).bind jStr?
+
+private def capturedHeaders (j : Lean.Json) : List (String × String) :=
+  match jField? j "headers" with
+  | none => []
+  | some h =>
+      match jArr? h with
+      | none => []
+      | some items =>
+          items.filterMap fun item =>
+            match jArr? item with
+            | some [k, v] =>
+                match jStr? k, jStr? v with
+                | some ks, some vs => some (ks, vs)
+                | _, _ => none
+            | _ => none
+
+private def capturedHeader? (j : Lean.Json) (name : String) : Option String :=
+  let lower := name.toLower
+  (capturedHeaders j).find? (fun (k, _) => k.toLower == lower) |>.map Prod.snd
+
+private def parseCapturedLines (content : String) : List Lean.Json :=
+  content.splitOn "\n" |>.filterMap fun line =>
+    let t := line.trimAscii.toString
+    if t.isEmpty then none
+    else
+      match Lean.Json.parse t with
+      | .ok j => some j
+      | .error _ => none
+
+private def readCapturedTls (path : System.FilePath) : IO (List Lean.Json) := do
+  if ← System.FilePath.pathExists path then
+    pure (parseCapturedLines (← IO.FS.readFile path))
+  else
+    pure []
+
+private def awaitCapturedTls (path : System.FilePath) (count : Nat)
+    (timeoutMs : Nat := 3000) : IO (List Lean.Json) := do
+  let mut waited := 0
+  let mut lines ← readCapturedTls path
+  while lines.length < count && waited < timeoutMs do
+    IO.sleep 10
+    waited := waited + 10
+    lines ← readCapturedTls path
+  pure lines
+
+private def tlsTracesConfig (endpoint certificate : String)
+    (extra : List (String × String) := []) : Otel.Config × List Otel.Warning :=
+  let env := [
+    ("OTEL_TRACES_EXPORTER", "otlp"),
+    ("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint),
+    ("OTEL_EXPORTER_OTLP_CERTIFICATE", certificate),
+    ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json") ] ++ extra
+  let parsed := Otel.Config.parse env
+  (parsed.config, parsed.warnings)
+
+private def exportEmptyTraces (config : Otel.Config) :
+    IO (Except Otel.ExportError Unit) := do
+  match Otel.Export.OtlpHttp.tracesExporter config with
+  | .error error => pure (.error error)
+  | .ok exporter => exporter.export []
+
+private def checkTlsConfigPrecedence (h : Harness) : IO Unit := do
+  let ca ← tlsCaPath
+  let parsed := Otel.Config.parse [
+    ("OTEL_EXPORTER_OTLP_ENDPOINT", "https://localhost:4318"),
+    ("OTEL_EXPORTER_OTLP_CERTIFICATE", s!"  {ca}  "),
+    ("OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE", "/tmp/traces-ca.pem"),
+    ("OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE", "   "),
+    ("OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE", "") ]
+  checkEq h "TLS0 generic certificate is whitespace-trimmed"
+    parsed.config.logs.certificate (some ca)
+  checkEq h "TLS0 empty metrics certificate falls back to generic"
+    parsed.config.metrics.certificate (some ca)
+  checkEq h "TLS0 traces signal-specific certificate overrides generic"
+    parsed.config.traces.certificate (some "/tmp/traces-ca.pem")
+  checkEq h "TLS0 certificate variables emit no warnings"
+    parsed.warnings ([] : List Otel.Warning)
+  let blank := Otel.Config.parse [("OTEL_EXPORTER_OTLP_CERTIFICATE", "   ")]
+  checkEq h "TLS0 whitespace generic certificate is unset"
+    blank.config.traces.certificate (none : Option String)
+  checkEq h "TLS0 whitespace certificate emits no warnings"
+    blank.warnings ([] : List Otel.Warning)
+
+private def checkTls1 (h : Harness) : IO Unit := do
+  let ca ← tlsCaPath
+  withTlsCollector "ok" fun c => do
+    let endpoint := s!"https://localhost:{c.port.toNat}"
+    let (config, warnings) := tlsTracesConfig endpoint ca
+    checkEq h "TLS1 parse warnings empty" warnings ([] : List Otel.Warning)
+    checkEq h "TLS1 parsed traces certificate is the CA path"
+      config.traces.certificate (some ca)
+    checkEq h "TLS1 parsed traces endpoint"
+      config.traces.endpoint (some s!"{endpoint}/v1/traces")
+    check h "TLS1 traces signal enabled" config.traces.enabled
+    let result ← runBounded (exportEmptyTraces config) 5000
+    check h "TLS1 export settles within bounded wait" result.isSome
+    match result with
+    | none => pure ()
+    | some (Except.error e) =>
+        check h "TLS1 export returns ok" false (errText e)
+    | some (Except.ok ()) =>
+        let lines ← awaitCapturedTls c.outPath 1 3000
+        checkEq h "TLS1 collector recorded exactly one request" lines.length 1
+        match lines with
+        | [req] =>
+            checkEq h "TLS1 request method is POST" (capturedString? req "method") (some "POST")
+            checkEq h "TLS1 request path is /v1/traces"
+              (capturedString? req "path") (some "/v1/traces")
+            checkEq h "TLS1 request Host header is localhost:<port>"
+              (capturedHeader? req "Host") (some s!"localhost:{c.port.toNat}")
+            checkEq h "TLS1 request Content-Type is application/json"
+              (capturedHeader? req "Content-Type") (some "application/json")
+            let body? := capturedString? req "body"
+            let bodyOk := match body? with
+              | some body =>
+                  match Lean.Json.parse body with
+                  | .ok j => (jField? j "resourceSpans").isSome
+                  | .error _ => false
+              | none => false
+            check h "TLS1 request body is OTLP JSON carrying resourceSpans" bodyOk
+            let bytes? := (jField? req "bodyBytes").bind jNat?
+            check h "TLS1 recorded body byte count matches body UTF-8 size"
+              (bytes? == body?.map (fun b => b.toUTF8.size))
+        | _ => pure ()
+
+private def checkTls2 (h : Harness) : IO Unit := do
+  let ca ← tlsCaPath
+  withTlsCollector "ok" fun c => do
+    let mismatchEndpoint := s!"https://127.0.0.1:{c.port.toNat}"
+    let (mismatchConfig, _) := tlsTracesConfig mismatchEndpoint ca
+    let mismatchResult ← runBounded (exportEmptyTraces mismatchConfig) 5000
+    check h "TLS2 mismatch export settles within bounded wait" mismatchResult.isSome
+    match mismatchResult with
+    | none => pure ()
+    | some (Except.ok ()) =>
+        check h "TLS2 mismatch is refused by hostname verification" false
+          "export succeeded against a certificate naming only localhost"
+    | some (Except.error e) =>
+        checkEq h "TLS2 mismatch error operation is export" e.operation "export"
+        checkEq h "TLS2 mismatch error has no status" e.status (none : Option Nat)
+        let msgLower := e.message.toLower
+        let detLower := e.details.toLower
+        check h "TLS2 mismatch error names a TLS/verification failure"
+          (e.message.contains "TLS" || e.details.contains "TLS" ||
+            msgLower.contains "tls" || msgLower.contains "verif" ||
+            detLower.contains "verif")
+          s!"message '{e.message}', details '{e.details}'"
+        check h "TLS2 mismatch error names the hostname failure"
+          (msgLower.contains "hostname" || detLower.contains "hostname" ||
+            msgLower.contains "verification" || detLower.contains "verification")
+          s!"message '{e.message}', details '{e.details}'"
+    let beforeControl ← readCapturedTls c.outPath
+    checkEq h "TLS2 mismatch row records zero requests" beforeControl.length 0
+    let trustedEndpoint := s!"https://localhost:{c.port.toNat}"
+    let (trustedConfig, _) := tlsTracesConfig trustedEndpoint ca
+    let trustedResult ← runBounded (exportEmptyTraces trustedConfig) 5000
+    check h "TLS2 trusted control export settles within bounded wait" trustedResult.isSome
+    match trustedResult with
+    | none => pure ()
+    | some (Except.error e) =>
+        check h "TLS2 trusted control export returns ok" false (errText e)
+    | some (Except.ok ()) =>
+        let lines ← awaitCapturedTls c.outPath 1 3000
+        checkEq h "TLS2 trusted control records exactly one request" lines.length 1
+        check h "TLS2 no recorded request used the mismatched 127.0.0.1 host"
+          (lines.all fun req =>
+            capturedHeader? req "Host" != some s!"127.0.0.1:{c.port.toNat}")
+        match lines with
+        | [req] =>
+            checkEq h "TLS2 trusted request path is /v1/traces"
+              (capturedString? req "path") (some "/v1/traces")
+            checkEq h "TLS2 trusted request Host header is localhost:<port>"
+              (capturedHeader? req "Host") (some s!"localhost:{c.port.toNat}")
+        | _ => pure ()
+
+private def checkTls3 (h : Harness) : IO Unit := do
+  let ca ← tlsCaPath
+  withTlsCollector "stall" fun c => do
+    let endpoint := s!"https://localhost:{c.port.toNat}"
+    let (config, warnings) :=
+      tlsTracesConfig endpoint ca [("OTEL_EXPORTER_OTLP_TIMEOUT", "150")]
+    checkEq h "TLS3 parse warnings empty" warnings ([] : List Otel.Warning)
+    checkEq h "TLS3 parsed traces timeoutMs is 150" config.traces.timeoutMs 150
+    checkEq h "TLS3 parsed traces certificate is the CA path"
+      config.traces.certificate (some ca)
+    let result ← runBounded (exportEmptyTraces config) 5000
+    check h "TLS3 stalled export settles within bounded wait" result.isSome
+    match result with
+    | none => pure ()
+    | some (Except.ok ()) =>
+        check h "TLS3 stalled TLS peer yields timeout error" false "export succeeded"
+    | some (Except.error e) =>
+        checkEq h "TLS3 timeout error operation is export" e.operation "export"
+        checkEq h "TLS3 timeout error has no status" e.status (none : Option Nat)
+        let msgLower := e.message.toLower
+        check h "TLS3 timeout error message names timed out"
+          (msgLower.contains "timed out" || msgLower.contains "timeout" ||
+            e.details.contains "deadlineExpired")
+          s!"message '{e.message}', details '{e.details}'"
+
+private def checkTls4 (h : Harness) : IO Unit := do
+  let ca ← tlsCaPath
+  withTlsCollector "ok" fun cOk => do
+    withTlsCollector "status503" fun c503 => do
+      let (config503, warnings503) :=
+        tlsTracesConfig s!"https://localhost:{c503.port.toNat}" ca
+      checkEq h "TLS4 503 parse warnings empty" warnings503 ([] : List Otel.Warning)
+      let result503 ← runBounded (exportEmptyTraces config503) 5000
+      check h "TLS4 503 export settles within bounded wait" result503.isSome
+      match result503 with
+      | none => pure ()
+      | some (Except.ok ()) =>
+          check h "TLS4 non-2xx over TLS yields export error" false "export succeeded"
+      | some (Except.error e) =>
+          checkEq h "TLS4 503 error operation is export" e.operation "export"
+          checkEq h "TLS4 503 error status is 503" e.status (some 503)
+          check h "TLS4 503 error message names HTTP 503"
+            (e.message.contains "503") s!"message was '{e.message}'"
+          checkEq h "TLS4 503 error details are the response body" e.details "busy"
+      let (configOk, _) := tlsTracesConfig s!"https://localhost:{cOk.port.toNat}" ca
+      let resultOk ← runBounded (exportEmptyTraces configOk) 5000
+      check h "TLS4 affirmative 200 control settles within bounded wait" resultOk.isSome
+      match resultOk with
+      | none => pure ()
+      | some (Except.error e) =>
+          check h "TLS4 affirmative 200 control returns ok" false (errText e)
+      | some (Except.ok ()) =>
+          let lines ← awaitCapturedTls cOk.outPath 1 3000
+          checkEq h "TLS4 affirmative 200 control records one request" lines.length 1
+          match lines with
+          | [req] =>
+              checkEq h "TLS4 affirmative 200 control path is /v1/traces"
+                (capturedString? req "path") (some "/v1/traces")
+          | _ => pure ()
+
+private def checkPhTls (h : Harness) : IO Unit := do
+  checkTlsConfigPrecedence h
+  checkTls1 h
+  checkTls2 h
+  checkTls3 h
+  checkTls4 h
+
 def checkOtlpHttp (h : Harness) : IO Unit := do
   checkPh1 h
   checkPh2 h
@@ -1649,5 +2007,6 @@ def checkOtlpHttp (h : Harness) : IO Unit := do
   checkPh6 h
   checkPc2 h
   checkPc3 h
+  checkPhTls h
 
 end OtelTest
