@@ -15,25 +15,39 @@ README = os.path.join(ROOT, "packages", "grpc", "README.md")
 EXPECTED_TOP_NAME = "«leanin-otel-grpc»"
 
 EXPECTED_DIRECT = {
-    "«leanin-grpc»": ("v0.2.0", "47f739bb45db6a2705f1b6ecd4d2243f7b826680"),
-    "http": ("v0.34.2", "705c54b8b8ded60cf364067d30e15096d7cffcb0"),
-    "«transport-leanin»": ("v0.34.2", "705c54b8b8ded60cf364067d30e15096d7cffcb0"),
-    "leanin": ("v0.35.0", "919801f4aae2acb81992d727fce05d5dc84fe33e"),
+    "«leanin-grpc»": ("v0.2.1", "9e0ff3af072a168b3a8003281e93884e581eb06c"),
+    "http": ("v0.34.3", "e51a749c06958cfa45f1b640d670bad9dcec1b6e"),
+    "«transport-leanin»": ("v0.34.3", "e51a749c06958cfa45f1b640d670bad9dcec1b6e"),
+    "leanin": ("v0.36.0", "02b5feb520ee03e2a33eef7cb38591c84be6e70a"),
     "sc_tls": ("v0.9.0", "d6496a88f9a08288b9fb418a40144095175deb86"),
     "protobuf": ("v0.4.0", "406da521c0ebb47207be28e3d9ef738de95a4dd3"),
 }
 
 EXPECTED_INHERITED_BINARY_REV = "c1adb7380ea3a538cd800bc5974a1fa05d8b488e"
 
+EXPECTED_INHERITED_TRANSPORT_STD = {
+    "type": "git",
+    "url": "https://github.com/scidonia/sc-http-lean.git",
+    "subDir": "packages/transport-std",
+    "inherited": True,
+    "inputRev": "v0.34.3",
+    "rev": "e51a749c06958cfa45f1b640d670bad9dcec1b6e",
+}
+
 EXPECTED_README = {
-    "leanin-grpc": ("«leanin-grpc»", "v0.2.0", "47f739bb45db6a2705f1b6ecd4d2243f7b826680"),
-    "sc-http-lean (http)": ("http", "v0.34.2", "705c54b8b8ded60cf364067d30e15096d7cffcb0"),
+    "leanin-grpc": ("«leanin-grpc»", "v0.2.1", "9e0ff3af072a168b3a8003281e93884e581eb06c"),
+    "sc-http-lean (http)": ("http", "v0.34.3", "e51a749c06958cfa45f1b640d670bad9dcec1b6e"),
     "transport-leanin (subpackage of sc-http-lean)": (
         "«transport-leanin»",
-        "v0.34.2",
-        "705c54b8b8ded60cf364067d30e15096d7cffcb0",
+        "v0.34.3",
+        "e51a749c06958cfa45f1b640d670bad9dcec1b6e",
     ),
-    "LeanIn (leanin)": ("leanin", "v0.35.0", "919801f4aae2acb81992d727fce05d5dc84fe33e"),
+    "transport-std (subpackage of sc-http-lean, via root leanin-otel)": (
+        "«transport-std»",
+        "v0.34.3",
+        "e51a749c06958cfa45f1b640d670bad9dcec1b6e",
+    ),
+    "LeanIn (leanin)": ("leanin", "v0.36.0", "02b5feb520ee03e2a33eef7cb38591c84be6e70a"),
     "sc_tls": ("sc_tls", "v0.9.0", "d6496a88f9a08288b9fb418a40144095175deb86"),
     "protobuf (Lean-zh/protobuf)": (
         "protobuf",
@@ -126,8 +140,8 @@ def check_manifest():
         expected = {
             "type": "git",
             "inherited": False,
-            "inputRev": "v0.2.0",
-            "rev": "47f739bb45db6a2705f1b6ecd4d2243f7b826680",
+            "inputRev": "v0.2.1",
+            "rev": "9e0ff3af072a168b3a8003281e93884e581eb06c",
         }
         for field, value in expected.items():
             if grpc_entry.get(field) != value:
@@ -155,6 +169,17 @@ def check_manifest():
                 "manifest binary rev: expected %r, got %r"
                 % (EXPECTED_INHERITED_BINARY_REV, binary.get("rev"))
             )
+
+    transport_std = by_name.get("«transport-std»")
+    if transport_std is None:
+        fail("manifest inherited «transport-std» entry missing")
+    else:
+        for field, value in EXPECTED_INHERITED_TRANSPORT_STD.items():
+            if transport_std.get(field) != value:
+                fail(
+                    "manifest inherited «transport-std» %s: expected %r, got %r"
+                    % (field, value, transport_std.get(field))
+                )
 
     return by_name
 

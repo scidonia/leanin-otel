@@ -7,7 +7,7 @@ package «leanin-otel-api» where
   fixedToolchain := true
   leanOptions := #[⟨`warningAsError, true⟩]
 
-require leanin from git "https://github.com/scidonia/leanin" @ "919801f4aae2acb81992d727fce05d5dc84fe33e"
+require leanin from git "https://github.com/scidonia/leanin" @ "02b5feb520ee03e2a33eef7cb38591c84be6e70a"
 
 @[default_target]
 lean_lib Otel.LeanIn where

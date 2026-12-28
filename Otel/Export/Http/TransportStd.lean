@@ -8,7 +8,7 @@ import Tls.Config
 import Std.Time
 
 /-!
-The default `Transport` backed by the released `sc-http-lean` v0.34.2 `transport-std` adapter.
+The default `Transport` backed by the released `sc-http-lean` v0.34.3 `transport-std` adapter.
 
 Each call parses the request URL, method and headers into the shared `Http` values, carries the
 request body as its UTF-8 bytes, and drives one `TransportStd.exchange` exchange over

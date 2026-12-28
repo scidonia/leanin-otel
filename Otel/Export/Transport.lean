@@ -7,7 +7,7 @@ Compatibility aliases for the injectable HTTP transport seam.
 
 `Otel.Export.Http` defines the transport-neutral `HttpRequest` and `HttpResponse` values, the
 injectable `Transport` seam and the default `defaultTransport` backed by the released
-`sc-http-lean` v0.34.2 `transport-std` adapter. This module re-exports those definitions under the
+`sc-http-lean` v0.34.3 `transport-std` adapter. This module re-exports those definitions under the
 `Otel.Export.Transport` namespace so existing callers keep the same names and types.
 
 The default transport delegates one HTTP/1.1 exchange per request to the adapter over plain

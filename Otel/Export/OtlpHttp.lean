@@ -10,7 +10,7 @@ OTLP over HTTP exporters for traces, logs and metrics, supporting the `http/json
 
 Each per-signal constructor takes a resolved `Otel.Config` and an injectable `Transport`
 (defaulting to `Otel.Export.Transport.defaultTransport`, the alias for the `Otel.Export.Http`
-adapter over the released `sc-http-lean` v0.34.2 `transport-std` package). That default transport
+adapter over the released `sc-http-lean` v0.34.3 `transport-std` package). That default transport
 sends one HTTP/1.1 exchange per request over plain `http://` or `https://`, with verified TLS
 (hostname and peer certificate checked against platform trust plus the optional PEM CA file
 from `tlsCaFile`, populated from the signal's `certificate` — `OTEL_EXPORTER_OTLP_CERTIFICATE`

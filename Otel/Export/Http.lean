@@ -7,7 +7,7 @@ OTLP/HTTP transport seam and the default `sc-http-lean`-backed adapter.
 
 `HttpRequest`, `HttpResponse` and `Transport` are the transport-neutral seam values. Callers may
 inject any `Transport`; the default transport is `defaultTransport`, implemented in
-`Otel.Export.Http.TransportStd` over the released `sc-http-lean` v0.34.2 `transport-std` adapter.
+`Otel.Export.Http.TransportStd` over the released `sc-http-lean` v0.34.3 `transport-std` adapter.
 
 The default transport delegates every request to `TransportStd`, which owns all wire encoding and
 parsing (no hand-written HTTP parser is used), and sends one HTTP/1.1 exchange per request over

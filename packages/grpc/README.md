@@ -6,15 +6,16 @@ gRPC channel.
 
 ## Release and pins
 
-The package requires the published `leanin-grpc` release tag `v0.2.0`
-(commit `47f739bb45db6a2705f1b6ecd4d2243f7b826680`). Its direct and transitive pins are:
+The package requires the published `leanin-grpc` release tag `v0.2.1`
+(commit `9e0ff3af072a168b3a8003281e93884e581eb06c`). Its direct and transitive pins are:
 
 | Dependency | Tag / version | Commit |
 | --- | --- | --- |
-| `leanin-grpc` | `v0.2.0` | `47f739bb45db6a2705f1b6ecd4d2243f7b826680` |
-| `sc-http-lean` (`http`) | `v0.34.2` | `705c54b8b8ded60cf364067d30e15096d7cffcb0` |
-| `transport-leanin` (subpackage of `sc-http-lean`) | `v0.34.2` | `705c54b8b8ded60cf364067d30e15096d7cffcb0` |
-| `LeanIn` (`leanin`) | `v0.35.0` | `919801f4aae2acb81992d727fce05d5dc84fe33e` |
+| `leanin-grpc` | `v0.2.1` | `9e0ff3af072a168b3a8003281e93884e581eb06c` |
+| `sc-http-lean` (`http`) | `v0.34.3` | `e51a749c06958cfa45f1b640d670bad9dcec1b6e` |
+| `transport-leanin` (subpackage of `sc-http-lean`) | `v0.34.3` | `e51a749c06958cfa45f1b640d670bad9dcec1b6e` |
+| `transport-std` (subpackage of `sc-http-lean`, via root `leanin-otel`) | `v0.34.3` | `e51a749c06958cfa45f1b640d670bad9dcec1b6e` |
+| `LeanIn` (`leanin`) | `v0.36.0` | `02b5feb520ee03e2a33eef7cb38591c84be6e70a` |
 | `sc_tls` | `v0.9.0` | `d6496a88f9a08288b9fb418a40144095175deb86` |
 | `protobuf` (`Lean-zh/protobuf`) | `v0.4.0` | `406da521c0ebb47207be28e3d9ef738de95a4dd3` |
 | `binary` (`Lean-zh/binary`, transitive) | pinned revision | `c1adb7380ea3a538cd800bc5974a1fa05d8b488e` |
