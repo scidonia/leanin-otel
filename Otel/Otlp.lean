@@ -132,6 +132,24 @@ private def spanJson (s : SpanData) : Json :=
        ("message", .string s.status.message)])]
   .object fields
 
+private def logRecordJson (l : LogRecord) : Json :=
+  let spanFields :=
+    match l.spanContext with
+    | some ctx =>
+      [("traceId", .string ctx.traceId.toHex),
+       ("spanId", .string ctx.spanId.toHex),
+       ("flags", .int (Int.ofNat ctx.flags.toNat))]
+    | none => []
+  let fields :=
+    [("timeUnixNano", .string (toString l.timeUnixNano)),
+     ("observedTimeUnixNano", .string (toString l.observedTimeUnixNano)),
+     ("severityNumber", .int (Int.ofNat l.severityNumber)),
+     ("severityText", .string l.severityText),
+     ("body", anyValue l.body),
+     ("attributes", attributesJson l.attributes)] ++
+    spanFields
+  .object fields
+
 private def addToScope {α : Type} (scopes : List (Scope × List α)) (scope : Scope) (item : α) :
     List (Scope × List α) :=
   match scopes with
@@ -170,5 +188,19 @@ def encodeTraces (spans : List SpanData) : String :=
         ])))
     ])
   Json.render (.object [("resourceSpans", .array resourceSpans)])
+
+/-- Encode log records as an OTLP/JSON `ExportLogsServiceRequest`. -/
+def encodeLogs (logs : List LogRecord) : String :=
+  let groups := groupRecords logs (fun l => l.resource) (fun l => l.scope)
+  let resourceLogs := groups.map (fun (r, scopes) =>
+    .object [
+      ("resource", resourceJson r),
+      ("scopeLogs", .array (scopes.map (fun (sc, items) =>
+        .object [
+          ("scope", scopeJson sc),
+          ("logRecords", .array (items.map logRecordJson))
+        ])))
+    ])
+  Json.render (.object [("resourceLogs", .array resourceLogs)])
 
 end Otel.Otlp

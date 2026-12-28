@@ -289,6 +289,220 @@ private def checkTraceEncoding (h : Harness) : IO Unit := do
     ])
     (some [("one", [("s1", ["a", "c"]), ("s2", ["d"])]), ("two", [("s2", ["b"])])])
 
+private def firstLog? (rec : Otel.LogRecord) : Option Lean.Json := do
+  let j ← parseObj? (Otel.Otlp.encodeLogs [rec])
+  let resLogs ← jObj? j "resourceLogs" >>= jArr?
+  let resLog ← resLogs[0]?
+  let scopeLogs ← jObj? resLog "scopeLogs" >>= jArr?
+  let scopeLog ← scopeLogs[0]?
+  let logs ← jObj? scopeLog "logRecords" >>= jArr?
+  logs[0]?
+
+private def logGroupingSummary? (logs : List Otel.LogRecord) :
+    Option (List (String × List (String × List String))) := do
+  let j ← parseObj? (Otel.Otlp.encodeLogs logs)
+  let resLogs ← jObj? j "resourceLogs" >>= jArr?
+  resLogs.mapM fun rs => do
+    let attrs ← ((jObj? rs "resource").bind (fun r => jObj? r "attributes")) >>= jArr?
+    let firstAttr ← attrs[0]?
+    let resName ← (jObj? firstAttr "value").bind (fun v => (jObj? v "stringValue").bind jStr?)
+    let scopeLogs ← jObj? rs "scopeLogs" >>= jArr?
+    let scopes ← scopeLogs.mapM fun sc => do
+      let scName ← ((jObj? sc "scope").bind (fun s => jObj? s "name")) >>= jStr?
+      let logList ← jObj? sc "logRecords" >>= jArr?
+      let names ← logList.mapM fun l => jObj? l "severityText" >>= jStr?
+      pure (scName, names)
+    pure (resName, scopes)
+
+private def checkLogEncoding (h : Harness) : IO Unit := do
+  let tid : Otel.TraceId := ⟨0x0000000000000001, 0x0000000000000002⟩
+  let sid : Otel.SpanId := ⟨0x000000000000000a⟩
+  checkEq h "log empty input" (Otel.Otlp.encodeLogs []) "{\"resourceLogs\":[]}"
+  let emptyLog : Otel.LogRecord :=
+    { timeUnixNano := 1700000001000000000
+      observedTimeUnixNano := 1700000001000000001
+      severityNumber := 9
+      severityText := "INFO"
+      body := Otel.Value.string "hello" }
+  checkEq h "log empty envelope golden"
+    (Otel.Otlp.encodeLogs [emptyLog])
+    "{\"resourceLogs\":[{\"resource\":{\"attributes\":[]},\"scopeLogs\":[{\"scope\":{\"name\":\"\",\"version\":\"\",\"attributes\":[]},\"logRecords\":[{\"timeUnixNano\":\"1700000001000000000\",\"observedTimeUnixNano\":\"1700000001000000001\",\"severityNumber\":9,\"severityText\":\"INFO\",\"body\":{\"stringValue\":\"hello\"},\"attributes\":[]}]}]}]}"
+  let emptyFirst := firstLog? emptyLog
+  checkEq h "log absent span context omits traceId"
+    ((emptyFirst.bind (fun l => jObj? l "traceId")).isNone) true
+  checkEq h "log absent span context omits spanId"
+    ((emptyFirst.bind (fun l => jObj? l "spanId")).isNone) true
+  checkEq h "log absent span context omits flags"
+    ((emptyFirst.bind (fun l => jObj? l "flags")).isNone) true
+  checkEq h "log time decimal string"
+    (emptyFirst.bind (fun l => nestedStr? l ["timeUnixNano"]))
+    (some "1700000001000000000")
+  checkEq h "log observed time decimal string"
+    (emptyFirst.bind (fun l => nestedStr? l ["observedTimeUnixNano"]))
+    (some "1700000001000000001")
+  checkEq h "log severity text"
+    (emptyFirst.bind (fun l => nestedStr? l ["severityText"]))
+    (some "INFO")
+  let richLog : Otel.LogRecord :=
+    { timeUnixNano := 1700000002000000123
+      observedTimeUnixNano := 1700000002000000456
+      severityNumber := 17
+      severityText := "ERROR"
+      body := Otel.Value.kvlist [
+        ("msg", Otel.Value.string "failed"),
+        ("code", Otel.Value.int 500),
+        ("ratio", Otel.Value.double 0.5),
+        ("ok", Otel.Value.bool false),
+        ("inf", Otel.Value.double (1.0 / 0.0)),
+        ("arr", Otel.Value.array [Otel.Value.string "a", Otel.Value.int 2]),
+        ("bin", Otel.Value.bytes [1, 2, 3])
+      ]
+      attributes := [
+        ("str", Otel.Value.string "hi"),
+        ("bool", Otel.Value.bool true),
+        ("int", Otel.Value.int (-7)),
+        ("double", Otel.Value.double 1.5),
+        ("nan", Otel.Value.double (0.0 / 0.0)),
+        ("arr", Otel.Value.array [Otel.Value.string "x"]),
+        ("kv", Otel.Value.kvlist [("k", Otel.Value.string "v")]),
+        ("bin", Otel.Value.bytes [1, 2])
+      ]
+      spanContext := some { traceId := tid, spanId := sid, flags := 3,
+                            traceState := "vendor=abc" }
+      resource := { attributes := [("service.name", Otel.Value.string "checkout")] }
+      scope := { name := "demo.logger", version := "1.2.3",
+                 attributes := [("lib", Otel.Value.string "otel")] } }
+  checkEq h "log rich golden"
+    (Otel.Otlp.encodeLogs [richLog])
+    "{\"resourceLogs\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"checkout\"}}]},\"scopeLogs\":[{\"scope\":{\"name\":\"demo.logger\",\"version\":\"1.2.3\",\"attributes\":[{\"key\":\"lib\",\"value\":{\"stringValue\":\"otel\"}}]},\"logRecords\":[{\"timeUnixNano\":\"1700000002000000123\",\"observedTimeUnixNano\":\"1700000002000000456\",\"severityNumber\":17,\"severityText\":\"ERROR\",\"body\":{\"kvlistValue\":{\"values\":[{\"key\":\"msg\",\"value\":{\"stringValue\":\"failed\"}},{\"key\":\"code\",\"value\":{\"intValue\":\"500\"}},{\"key\":\"ratio\",\"value\":{\"doubleValue\":0.500000}},{\"key\":\"ok\",\"value\":{\"boolValue\":false}},{\"key\":\"inf\",\"value\":{\"doubleValue\":\"Infinity\"}},{\"key\":\"arr\",\"value\":{\"arrayValue\":{\"values\":[{\"stringValue\":\"a\"},{\"intValue\":\"2\"}]}}},{\"key\":\"bin\",\"value\":{\"bytesValue\":\"AQID\"}}]}},\"attributes\":[{\"key\":\"str\",\"value\":{\"stringValue\":\"hi\"}},{\"key\":\"bool\",\"value\":{\"boolValue\":true}},{\"key\":\"int\",\"value\":{\"intValue\":\"-7\"}},{\"key\":\"double\",\"value\":{\"doubleValue\":1.500000}},{\"key\":\"nan\",\"value\":{\"doubleValue\":\"NaN\"}},{\"key\":\"arr\",\"value\":{\"arrayValue\":{\"values\":[{\"stringValue\":\"x\"}]}}},{\"key\":\"kv\",\"value\":{\"kvlistValue\":{\"values\":[{\"key\":\"k\",\"value\":{\"stringValue\":\"v\"}}]}}},{\"key\":\"bin\",\"value\":{\"bytesValue\":\"AQI=\"}}],\"traceId\":\"00000000000000010000000000000002\",\"spanId\":\"000000000000000a\",\"flags\":3}]}]}]}"
+  let richFirst := firstLog? richLog
+  checkEq h "log severity number field present"
+    ((richFirst.bind (fun l => jObj? l "severityNumber")).isSome) true
+  checkEq h "log trace id lowercase hex"
+    (richFirst.bind (fun l => nestedStr? l ["traceId"]))
+    (some "00000000000000010000000000000002")
+  checkEq h "log span id lowercase hex"
+    (richFirst.bind (fun l => nestedStr? l ["spanId"]))
+    (some "000000000000000a")
+  checkEq h "log flags field present"
+    ((richFirst.bind (fun l => jObj? l "flags")).isSome) true
+  checkEq h "log start timestamp decimal string"
+    (richFirst.bind (fun l => nestedStr? l ["timeUnixNano"]))
+    (some "1700000002000000123")
+  checkEq h "log observed timestamp decimal string"
+    (richFirst.bind (fun l => nestedStr? l ["observedTimeUnixNano"]))
+    (some "1700000002000000456")
+  checkEq h "log severity text rich"
+    (richFirst.bind (fun l => nestedStr? l ["severityText"]))
+    (some "ERROR")
+  checkEq h "log attributes length"
+    ((richFirst.bind (fun l => (jObj? l "attributes").bind jArr?)).map List.length)
+    (some 8)
+  checkEq h "log attribute string"
+    ((richFirst.bind (fun l => attrValue? l "str")).bind
+      (fun v => (jObj? v "stringValue").bind jStr?))
+    (some "hi")
+  checkEq h "log attribute bool"
+    ((richFirst.bind (fun l => attrValue? l "bool")).bind
+      (fun v => (jObj? v "boolValue").bind jBool?))
+    (some true)
+  checkEq h "log attribute int string"
+    ((richFirst.bind (fun l => attrValue? l "int")).bind
+      (fun v => (jObj? v "intValue").bind jStr?))
+    (some "-7")
+  checkEq h "log attribute non-finite double"
+    ((richFirst.bind (fun l => attrValue? l "nan")).bind
+      (fun v => (jObj? v "doubleValue").bind jStr?))
+    (some "NaN")
+  let bodyLog (v : Otel.Value) : Otel.LogRecord :=
+    { timeUnixNano := 0
+      observedTimeUnixNano := 0
+      severityNumber := 0
+      severityText := ""
+      body := v }
+  let bodyOf? (v : Otel.Value) : Option Lean.Json :=
+    (firstLog? (bodyLog v)).bind (fun l => jObj? l "body")
+  checkEq h "log body string"
+    ((bodyOf? (Otel.Value.string "x")).bind
+      (fun b => (jObj? b "stringValue").bind jStr?))
+    (some "x")
+  checkEq h "log body bool"
+    ((bodyOf? (Otel.Value.bool true)).bind
+      (fun b => (jObj? b "boolValue").bind jBool?))
+    (some true)
+  checkEq h "log body int string"
+    ((bodyOf? (Otel.Value.int (-5))).bind
+      (fun b => (jObj? b "intValue").bind jStr?))
+    (some "-5")
+  checkEq h "log body non-finite double"
+    ((bodyOf? (Otel.Value.double (1.0 / 0.0))).bind
+      (fun b => (jObj? b "doubleValue").bind jStr?))
+    (some "Infinity")
+  checkEq h "log body array length"
+    ((bodyOf? (Otel.Value.array [Otel.Value.string "x", Otel.Value.int 1])).bind
+      (fun b => (((jObj? b "arrayValue").bind (fun av => jObj? av "values")).bind jArr?).map
+        List.length))
+    (some 2)
+  checkEq h "log body array first string"
+    ((bodyOf? (Otel.Value.array [Otel.Value.string "x", Otel.Value.int 1])).bind (fun b =>
+      ((((jObj? b "arrayValue").bind (fun av => jObj? av "values")) >>= jArr?) >>=
+        fun vs => vs[0]?) >>= fun e => (jObj? e "stringValue").bind jStr?))
+    (some "x")
+  checkEq h "log body kvlist first key"
+    ((bodyOf? (Otel.Value.kvlist [("k", Otel.Value.string "v")])).bind (fun b =>
+      ((((jObj? b "kvlistValue").bind (fun kv => jObj? kv "values")) >>= jArr?) >>=
+        fun vs => vs[0]?) >>= fun e => (jObj? e "key").bind jStr?))
+    (some "k")
+  checkEq h "log body kvlist first value"
+    ((bodyOf? (Otel.Value.kvlist [("k", Otel.Value.string "v")])).bind (fun b =>
+      ((((jObj? b "kvlistValue").bind (fun kv => jObj? kv "values")) >>= jArr?) >>=
+        fun vs => vs[0]?) >>= fun e =>
+          (jObj? e "value").bind (fun nv => (jObj? nv "stringValue").bind jStr?)))
+    (some "v")
+  checkEq h "log body bytes padded base64"
+    ((bodyOf? (Otel.Value.bytes [1, 2])).bind
+      (fun b => (jObj? b "bytesValue").bind jStr?))
+    (some "AQI=")
+  let logParsed := parseObj? (Otel.Otlp.encodeLogs [richLog])
+  let firstResourceLog? : Option Lean.Json :=
+    logParsed >>= (fun j => (jObj? j "resourceLogs").bind jArr?) >>= (fun rs => rs[0]?)
+  let firstScopeLog? : Option Lean.Json :=
+    firstResourceLog? >>= (fun rs => (jObj? rs "scopeLogs").bind jArr?) >>= (fun scs => scs[0]?)
+  checkEq h "log resource envelope attribute"
+    ((firstResourceLog? >>= (fun rs =>
+      (jObj? rs "resource").bind (fun r => (jObj? r "attributes").bind jArr?))) >>=
+        (fun attrs => findAttr? attrs "service.name") >>=
+        (fun v => (jObj? v "stringValue").bind jStr?))
+    (some "checkout")
+  checkEq h "log scope envelope name"
+    (firstScopeLog?.bind (fun sc =>
+      (jObj? sc "scope").bind (fun s => (jObj? s "name").bind jStr?)))
+    (some "demo.logger")
+  checkEq h "log scope envelope version"
+    (firstScopeLog?.bind (fun sc =>
+      (jObj? sc "scope").bind (fun s => (jObj? s "version").bind jStr?)))
+    (some "1.2.3")
+  let resOne : Otel.Resource := { attributes := [("r", Otel.Value.string "one")] }
+  let resTwo : Otel.Resource := { attributes := [("r", Otel.Value.string "two")] }
+  let scopeS1 : Otel.Scope := { name := "s1" }
+  let scopeS2 : Otel.Scope := { name := "s2" }
+  let groupLog (name : String) (res : Otel.Resource) (scope : Otel.Scope) : Otel.LogRecord :=
+    { timeUnixNano := 1
+      observedTimeUnixNano := 1
+      severityNumber := 0
+      severityText := name
+      body := Otel.Value.string ""
+      resource := res
+      scope := scope }
+  checkEq h "log resource and scope grouping order"
+    (logGroupingSummary? [
+      groupLog "a" resOne scopeS1,
+      groupLog "b" resTwo scopeS2,
+      groupLog "d" resOne scopeS2,
+      groupLog "c" resOne scopeS1
+    ])
+    (some [("one", [("s1", ["a", "c"]), ("s2", ["d"])]), ("two", [("s2", ["b"])])])
+
 /-- JSON wire-shape checks for the public `Otel.Json.render` encoder. -/
 def checkOtlp (h : Harness) : IO Unit := do
   checkEq h "json null" (Otel.Json.render .null) "null"
@@ -329,5 +543,6 @@ def checkOtlp (h : Harness) : IO Unit := do
     (Otel.Json.render (.object [("k", .array [.string "x", .float 0.5])]))
     "{\"k\":[\"x\",0.500000]}"
   checkTraceEncoding h
+  checkLogEncoding h
 
 end OtelTest
