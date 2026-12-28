@@ -13,15 +13,10 @@ private def parseEnv (env : List (String × String)) : ParseResult :=
 private def mkWarning (code : WarningCode) (varName value message : String) : Warning :=
   { code := code, «variable» := varName, value := value, message := message }
 
-private def acceptedNonJson (p : Otel.Protocol) : Bool :=
-  p != .httpJson &&
-    (match p with
-     | .unsupported _ => false
-     | _ => true)
-
 private def defaultSignal : SignalConfig :=
   { exporters := [], endpoint := none, protocol := .httpJson, headers := [],
-    timeoutMs := 10000, enabled := false }
+    timeoutMs := 10000, certificate := none, clientCertificate := none,
+    clientKey := none, serverName := none, enabled := false }
 
 private def defaultConfig : Config :=
   { sdkDisabled := false
@@ -57,6 +52,22 @@ private def allRecognizedVariables : List String :=
   , "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
   , "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"
   , "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"
+  , "OTEL_EXPORTER_OTLP_CERTIFICATE"
+  , "OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE"
+  , "OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE"
+  , "OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE"
+  , "OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE"
+  , "OTEL_EXPORTER_OTLP_TRACES_CLIENT_CERTIFICATE"
+  , "OTEL_EXPORTER_OTLP_LOGS_CLIENT_CERTIFICATE"
+  , "OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE"
+  , "OTEL_EXPORTER_OTLP_CLIENT_KEY"
+  , "OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY"
+  , "OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY"
+  , "OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY"
+  , "OTEL_EXPORTER_OTLP_TLS_SERVER_NAME"
+  , "OTEL_EXPORTER_OTLP_TRACES_TLS_SERVER_NAME"
+  , "OTEL_EXPORTER_OTLP_LOGS_TLS_SERVER_NAME"
+  , "OTEL_EXPORTER_OTLP_METRICS_TLS_SERVER_NAME"
   , "OTEL_TRACES_EXPORTER"
   , "OTEL_LOGS_EXPORTER"
   , "OTEL_METRICS_EXPORTER"
@@ -452,91 +463,98 @@ private def checkCfg6 (h : Harness) : IO Unit := do
   checkEq h "CFG6 generic grpc traces override exporters"
     r3b.config.traces.exporters ([.otlp] : List ExporterKind)
   check h "CFG6 generic grpc traces override enabled" r3b.config.traces.enabled
-  checkEq h "CFG6 generic grpc logs protocol unsupported"
-    r3b.config.logs.protocol (.unsupported "grpc")
-  checkEq h "CFG6 generic grpc logs exporters empty"
-    r3b.config.logs.exporters ([] : List ExporterKind)
-  check h "CFG6 generic grpc logs disabled" (!r3b.config.logs.enabled)
-  checkEq h "CFG6 generic grpc metrics protocol unsupported"
-    r3b.config.metrics.protocol (.unsupported "grpc")
-  checkEq h "CFG6 generic grpc metrics exporters empty"
-    r3b.config.metrics.exporters ([] : List ExporterKind)
-  check h "CFG6 generic grpc metrics disabled" (!r3b.config.metrics.enabled)
-  checkEq h "CFG6 generic grpc warning exact and no missing endpoint"
-    r3b.warnings
-    [mkWarning .unsupportedProtocol "OTEL_EXPORTER_OTLP_PROTOCOL" "grpc"
-      "OTEL_EXPORTER_OTLP_PROTOCOL: unsupported protocol 'grpc'; OTLP disabled (supported: http/json, http/protobuf)"]
+  checkEq h "CFG6 generic grpc logs protocol"
+    r3b.config.logs.protocol .grpc
+  checkEq h "CFG6 generic grpc logs endpoint base without path"
+    r3b.config.logs.endpoint (some "http://e:4318")
+  checkEq h "CFG6 generic grpc logs exporters"
+    r3b.config.logs.exporters ([.otlp] : List ExporterKind)
+  check h "CFG6 generic grpc logs enabled" r3b.config.logs.enabled
+  checkEq h "CFG6 generic grpc metrics protocol"
+    r3b.config.metrics.protocol .grpc
+  checkEq h "CFG6 generic grpc metrics endpoint base without path"
+    r3b.config.metrics.endpoint (some "http://e:4318")
+  checkEq h "CFG6 generic grpc metrics exporters"
+    r3b.config.metrics.exporters ([.otlp] : List ExporterKind)
+  check h "CFG6 generic grpc metrics enabled" r3b.config.metrics.enabled
+  checkEq h "CFG6 generic grpc no warnings"
+    r3b.warnings ([] : List Warning)
 
   let r4 := parseEnv
     [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://e:4318"),
      ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
      ("OTEL_LOGS_EXPORTER", "console")]
-  checkEq h "CFG6 unsupported generic logs protocol"
-    r4.config.logs.protocol (.unsupported "grpc")
-  checkEq h "CFG6 unsupported generic logs console exporter preserved"
+  checkEq h "CFG6 generic grpc logs protocol"
+    r4.config.logs.protocol .grpc
+  checkEq h "CFG6 generic grpc logs console exporter preserved"
     r4.config.logs.exporters ([.console] : List ExporterKind)
-  check h "CFG6 unsupported generic logs enabled" r4.config.logs.enabled
-  checkEq h "CFG6 unsupported generic traces exporters empty"
-    r4.config.traces.exporters ([] : List ExporterKind)
-  check h "CFG6 unsupported generic traces disabled" (!r4.config.traces.enabled)
-  checkEq h "CFG6 unsupported generic metrics exporters empty"
-    r4.config.metrics.exporters ([] : List ExporterKind)
-  checkEq h "CFG6 unsupported generic warning emitted once"
-    r4.warnings
-    [mkWarning .unsupportedProtocol "OTEL_EXPORTER_OTLP_PROTOCOL" "grpc"
-      "OTEL_EXPORTER_OTLP_PROTOCOL: unsupported protocol 'grpc'; OTLP disabled (supported: http/json, http/protobuf)"]
+  check h "CFG6 generic grpc logs enabled" r4.config.logs.enabled
+  checkEq h "CFG6 generic grpc traces exporters"
+    r4.config.traces.exporters ([.otlp] : List ExporterKind)
+  check h "CFG6 generic grpc traces enabled" r4.config.traces.enabled
+  checkEq h "CFG6 generic grpc metrics exporters"
+    r4.config.metrics.exporters ([.otlp] : List ExporterKind)
+  checkEq h "CFG6 generic grpc no warnings"
+    r4.warnings ([] : List Warning)
 
   let r5 := parseEnv
     [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://e:4318"),
      ("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "grpc")]
-  checkEq h "CFG6 signal-specific unsupported metrics protocol"
-    r5.config.metrics.protocol (.unsupported "grpc")
-  checkEq h "CFG6 signal-specific unsupported metrics exporters empty"
-    r5.config.metrics.exporters ([] : List ExporterKind)
-  check h "CFG6 signal-specific unsupported metrics disabled"
-    (!r5.config.metrics.enabled)
-  checkEq h "CFG6 signal-specific unsupported traces protocol"
+  checkEq h "CFG6 signal-specific grpc metrics protocol"
+    r5.config.metrics.protocol .grpc
+  checkEq h "CFG6 signal-specific grpc metrics endpoint base without path"
+    r5.config.metrics.endpoint (some "http://e:4318")
+  checkEq h "CFG6 signal-specific grpc metrics exporters"
+    r5.config.metrics.exporters ([.otlp] : List ExporterKind)
+  check h "CFG6 signal-specific grpc metrics enabled"
+    r5.config.metrics.enabled
+  checkEq h "CFG6 signal-specific grpc traces protocol"
     r5.config.traces.protocol .httpJson
-  checkEq h "CFG6 signal-specific unsupported traces exporters"
+  checkEq h "CFG6 signal-specific grpc traces exporters"
     r5.config.traces.exporters ([.otlp] : List ExporterKind)
-  check h "CFG6 signal-specific unsupported traces enabled"
+  check h "CFG6 signal-specific grpc traces enabled"
     r5.config.traces.enabled
-  checkEq h "CFG6 signal-specific unsupported logs protocol"
+  checkEq h "CFG6 signal-specific grpc logs protocol"
     r5.config.logs.protocol .httpJson
-  checkEq h "CFG6 signal-specific unsupported logs exporters"
+  checkEq h "CFG6 signal-specific grpc logs exporters"
     r5.config.logs.exporters ([.otlp] : List ExporterKind)
-  check h "CFG6 signal-specific unsupported logs enabled"
+  check h "CFG6 signal-specific grpc logs enabled"
     r5.config.logs.enabled
-  checkEq h "CFG6 signal-specific unsupported warning exact"
-    r5.warnings
-    [mkWarning .unsupportedProtocol "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL"
-      "grpc"
-      "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL: unsupported protocol 'grpc'; OTLP disabled (supported: http/json, http/protobuf)"]
+  checkEq h "CFG6 signal-specific grpc no warnings"
+    r5.warnings ([] : List Warning)
 
   let r6 := parseEnv
     [("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"), ("OTEL_TRACES_EXPORTER", "otlp")]
-  checkEq h "CFG6 unsupported no endpoint traces protocol"
-    r6.config.traces.protocol (.unsupported "grpc")
-  checkEq h "CFG6 unsupported no endpoint otlp removed by protocol step"
-    r6.config.traces.exporters ([] : List ExporterKind)
-  check h "CFG6 unsupported no endpoint traces disabled" (!r6.config.traces.enabled)
-  checkEq h "CFG6 unsupported no endpoint only protocol warning"
-    r6.warnings
-    [mkWarning .unsupportedProtocol "OTEL_EXPORTER_OTLP_PROTOCOL" "grpc"
-      "OTEL_EXPORTER_OTLP_PROTOCOL: unsupported protocol 'grpc'; OTLP disabled (supported: http/json, http/protobuf)"]
+  checkEq h "CFG6 grpc no endpoint traces protocol"
+    r6.config.traces.protocol .grpc
+  checkEq h "CFG6 grpc no endpoint traces default endpoint"
+    r6.config.traces.endpoint (some "http://localhost:4317")
+  checkEq h "CFG6 grpc no endpoint traces exporters"
+    r6.config.traces.exporters ([.otlp] : List ExporterKind)
+  check h "CFG6 grpc no endpoint traces enabled" r6.config.traces.enabled
+  checkEq h "CFG6 grpc no endpoint logs default endpoint"
+    r6.config.logs.endpoint (some "http://localhost:4317")
+  checkEq h "CFG6 grpc no endpoint metrics default endpoint"
+    r6.config.metrics.endpoint (some "http://localhost:4317")
+  checkEq h "CFG6 grpc no endpoint no warnings"
+    r6.warnings ([] : List Warning)
 
   let r7 := parseEnv
     [("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "grpc"),
      ("OTEL_LOGS_EXPORTER", "file")]
-  checkEq h "CFG6 non-otlp unsupported protocol exact"
-    r7.config.logs.protocol (.unsupported "grpc")
-  checkEq h "CFG6 non-otlp unsupported file exporter preserved"
+  checkEq h "CFG6 non-otlp grpc protocol"
+    r7.config.logs.protocol .grpc
+  checkEq h "CFG6 non-otlp grpc default endpoint"
+    r7.config.logs.endpoint (some "http://localhost:4317")
+  checkEq h "CFG6 non-otlp grpc file exporter preserved"
     r7.config.logs.exporters ([.file] : List ExporterKind)
-  check h "CFG6 non-otlp unsupported enabled" r7.config.logs.enabled
-  checkEq h "CFG6 non-otlp unsupported only protocol warning"
-    r7.warnings
-    [mkWarning .unsupportedProtocol "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL" "grpc"
-      "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: unsupported protocol 'grpc'; OTLP disabled (supported: http/json, http/protobuf)"]
+  check h "CFG6 non-otlp grpc enabled" r7.config.logs.enabled
+  checkEq h "CFG6 non-otlp grpc traces endpoint none"
+    r7.config.traces.endpoint (none : Option String)
+  checkEq h "CFG6 non-otlp grpc traces exporters empty"
+    r7.config.traces.exporters ([] : List ExporterKind)
+  checkEq h "CFG6 non-otlp grpc no warnings"
+    r7.warnings ([] : List Warning)
 
 /-! CFG7 — Generic and signal-specific headers: parsing, percent-decoding, merge, malformed. -/
 
@@ -1140,9 +1158,9 @@ private def checkCfg16 (h : Harness) : IO Unit := do
     , ("conflictingExporterNone", [("OTEL_LOGS_EXPORTER", "none,console")],
         [mkWarning .conflictingExporterNone "OTEL_LOGS_EXPORTER" ""
           "OTEL_LOGS_EXPORTER: 'none' cannot be combined with other exporters; no exporters enabled"])
-    , ("unsupportedProtocol", [("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")],
-        [mkWarning .unsupportedProtocol "OTEL_EXPORTER_OTLP_PROTOCOL" "grpc"
-          "OTEL_EXPORTER_OTLP_PROTOCOL: unsupported protocol 'grpc'; OTLP disabled (supported: http/json, http/protobuf)"])
+    , ("unsupportedProtocol", [("OTEL_EXPORTER_OTLP_PROTOCOL", "bogus")],
+        [mkWarning .unsupportedProtocol "OTEL_EXPORTER_OTLP_PROTOCOL" "bogus"
+          "OTEL_EXPORTER_OTLP_PROTOCOL: unsupported protocol 'bogus'; OTLP disabled (supported: grpc, http/json, http/protobuf)"])
     , ("missingOtlpEndpoint", [("OTEL_TRACES_EXPORTER", "otlp")],
         [mkWarning .missingOtlpEndpoint "OTEL_TRACES_EXPORTER" ""
           "OTEL_TRACES_EXPORTER: otlp requested but no endpoint is configured; otlp disabled"])
@@ -1185,9 +1203,9 @@ private def checkCfg16 (h : Harness) : IO Unit := do
   let rNone := parseEnv [("OTEL_LOGS_EXPORTER", "none,console")]
   checkEq h "CFG16 conflictingExporterNone fallback exporters empty"
     rNone.config.logs.exporters ([] : List ExporterKind)
-  let rProto := parseEnv [("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")]
+  let rProto := parseEnv [("OTEL_EXPORTER_OTLP_PROTOCOL", "bogus")]
   checkEq h "CFG16 unsupportedProtocol fallback protocol"
-    rProto.config.traces.protocol (.unsupported "grpc")
+    rProto.config.traces.protocol (.unsupported "bogus")
   let rMissing := parseEnv [("OTEL_TRACES_EXPORTER", "otlp")]
   checkEq h "CFG16 missingOtlpEndpoint fallback exporters empty"
     rMissing.config.traces.exporters ([] : List ExporterKind)
@@ -1222,7 +1240,7 @@ private def checkCfg17 (h : Harness) : IO Unit := do
     [ ("OTEL_RESOURCE_ATTRIBUTES", "bad")
     , ("OTEL_BSP_MAX_QUEUE_SIZE", "0")
     , ("OTEL_SDK_DISABLED", "maybe")
-    , ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
+    , ("OTEL_EXPORTER_OTLP_PROTOCOL", "bogus")
     , ("OTEL_EXPORTER_OTLP_HEADERS", "bad1,=bad2")
     , ("OTEL_EXPORTER_OTLP_TIMEOUT", "abc")
     , ("OTEL_TRACES_EXPORTER", "bogus")
@@ -1238,8 +1256,8 @@ private def checkCfg17 (h : Harness) : IO Unit := do
     rc.warnings
     [ mkWarning .invalidBool "OTEL_SDK_DISABLED" "maybe"
         "OTEL_SDK_DISABLED: invalid boolean 'maybe'; using false"
-    , mkWarning .unsupportedProtocol "OTEL_EXPORTER_OTLP_PROTOCOL" "grpc"
-        "OTEL_EXPORTER_OTLP_PROTOCOL: unsupported protocol 'grpc'; OTLP disabled (supported: http/json, http/protobuf)"
+    , mkWarning .unsupportedProtocol "OTEL_EXPORTER_OTLP_PROTOCOL" "bogus"
+        "OTEL_EXPORTER_OTLP_PROTOCOL: unsupported protocol 'bogus'; OTLP disabled (supported: grpc, http/json, http/protobuf)"
     , mkWarning .invalidHeader "OTEL_EXPORTER_OTLP_HEADERS" "bad1"
         "OTEL_EXPORTER_OTLP_HEADERS: malformed header entry 'bad1'; ignored"
     , mkWarning .invalidHeader "OTEL_EXPORTER_OTLP_HEADERS" "=bad2"
@@ -1265,7 +1283,7 @@ private def checkCfg17 (h : Harness) : IO Unit := do
     ]
   check h "CFG17 compound sdkDisabled false" (!rc.config.sdkDisabled)
   checkEq h "CFG17 compound traces protocol"
-    rc.config.traces.protocol (.unsupported "grpc")
+    rc.config.traces.protocol (.unsupported "bogus")
   checkEq h "CFG17 compound logs exporters empty"
     rc.config.logs.exporters ([] : List ExporterKind)
   checkEq h "CFG17 compound batch queue fallback"
@@ -1339,6 +1357,22 @@ private def checkCfg17 (h : Harness) : IO Unit := do
     , ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
     , ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "   ")
     , ("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "")
+    , ("OTEL_EXPORTER_OTLP_CERTIFICATE", "   ")
+    , ("OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE", "")
+    , ("OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE", "   ")
+    , ("OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE", "")
+    , ("OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE", "   ")
+    , ("OTEL_EXPORTER_OTLP_TRACES_CLIENT_CERTIFICATE", "")
+    , ("OTEL_EXPORTER_OTLP_LOGS_CLIENT_CERTIFICATE", "   ")
+    , ("OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE", "")
+    , ("OTEL_EXPORTER_OTLP_CLIENT_KEY", "   ")
+    , ("OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY", "")
+    , ("OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY", "   ")
+    , ("OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY", "")
+    , ("OTEL_EXPORTER_OTLP_TLS_SERVER_NAME", "   ")
+    , ("OTEL_EXPORTER_OTLP_TRACES_TLS_SERVER_NAME", "")
+    , ("OTEL_EXPORTER_OTLP_LOGS_TLS_SERVER_NAME", "   ")
+    , ("OTEL_EXPORTER_OTLP_METRICS_TLS_SERVER_NAME", "")
     , ("OTEL_TRACES_EXPORTER", "   ")
     , ("OTEL_LOGS_EXPORTER", "")
     , ("OTEL_METRICS_EXPORTER", "   ")
@@ -1382,29 +1416,251 @@ private def checkCfg17 (h : Harness) : IO Unit := do
   checkEq h "CFG17 determinism sample warning count"
     d1.warnings.length 4
 
-/-! PC1 — `http/protobuf` acceptance, overrides, and unsupported protocol warning. -/
+/-! CFG18 — gRPC protocol acceptance, endpoint resolution, and defaults. -/
+
+private def checkCfg18 (h : Harness) : IO Unit := do
+  let r1 := parseEnv
+    [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://grpc:4317/base///"),
+     ("OTEL_EXPORTER_OTLP_PROTOCOL", " GRPC ")]
+  checkEq h "CFG18 mixed-case grpc no warnings"
+    r1.warnings ([] : List Warning)
+  for (sigLabel, sig) in
+      [("traces", r1.config.traces), ("logs", r1.config.logs),
+       ("metrics", r1.config.metrics)] do
+    checkEq h s!"CFG18 generic grpc {sigLabel} protocol" sig.protocol .grpc
+    checkEq h s!"CFG18 generic grpc {sigLabel} endpoint strips trailing slash without path"
+      sig.endpoint (some "http://grpc:4317/base")
+    checkEq h s!"CFG18 generic grpc {sigLabel} exporters"
+      sig.exporters ([.otlp] : List ExporterKind)
+    check h s!"CFG18 generic grpc {sigLabel} enabled" sig.enabled
+
+  for (label, endpointEnv) in
+      ([("unset", ([] : List (String × String))),
+        ("empty", [("OTEL_EXPORTER_OTLP_ENDPOINT", "")]),
+        ("whitespace", [("OTEL_EXPORTER_OTLP_ENDPOINT", "  \t ")])] :
+        List (String × List (String × String))) do
+    let r := parseEnv (("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc") :: endpointEnv)
+    checkEq h s!"CFG18 grpc default endpoint {label} traces"
+      r.config.traces.endpoint (some "http://localhost:4317")
+    checkEq h s!"CFG18 grpc default endpoint {label} logs"
+      r.config.logs.endpoint (some "http://localhost:4317")
+    checkEq h s!"CFG18 grpc default endpoint {label} metrics"
+      r.config.metrics.endpoint (some "http://localhost:4317")
+    checkEq h s!"CFG18 grpc default endpoint {label} no warnings"
+      r.warnings ([] : List Warning)
+
+  let r2 := parseEnv
+    [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://generic:4317/"),
+     ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
+     ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://traces:4317/")]
+  checkEq h "CFG18 specific grpc endpoint used as written"
+    r2.config.traces.endpoint (some "http://traces:4317/")
+  checkEq h "CFG18 generic grpc logs endpoint no path"
+    r2.config.logs.endpoint (some "http://generic:4317")
+  checkEq h "CFG18 generic grpc metrics endpoint no path"
+    r2.config.metrics.endpoint (some "http://generic:4317")
+  checkEq h "CFG18 specific grpc endpoint no warnings"
+    r2.warnings ([] : List Warning)
+
+  for (varName, sigName) in
+      ([ ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "traces")
+       , ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "logs")
+       , ("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "metrics") ] :
+        List (String × String)) do
+    for (label, raw) in ([("empty", ""), ("whitespace", "   ")] : List (String × String)) do
+      let r := parseEnv
+        [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://generic:4317/"),
+         ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
+         (varName, raw)]
+      let sig :=
+        if sigName == "traces" then r.config.traces
+        else if sigName == "logs" then r.config.logs
+        else r.config.metrics
+      checkEq h s!"CFG18 {varName} {label} inherits generic grpc base"
+        sig.endpoint (some "http://generic:4317")
+      checkEq h s!"CFG18 {varName} {label} no warnings"
+        r.warnings ([] : List Warning)
+
+  let r3 := parseEnv
+    [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://e:4318/"),
+     ("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "grpc"),
+     ("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "http/protobuf"),
+     ("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "http/json")]
+  checkEq h "CFG18 mixed protocols traces grpc endpoint no path"
+    r3.config.traces.endpoint (some "http://e:4318")
+  checkEq h "CFG18 mixed protocols logs protobuf endpoint path"
+    r3.config.logs.endpoint (some "http://e:4318/v1/logs")
+  checkEq h "CFG18 mixed protocols metrics json endpoint path"
+    r3.config.metrics.endpoint (some "http://e:4318/v1/metrics")
+  for (sigLabel, sig) in
+      [("traces", r3.config.traces), ("logs", r3.config.logs),
+       ("metrics", r3.config.metrics)] do
+    checkEq h s!"CFG18 mixed protocols {sigLabel} exporters"
+      sig.exporters ([.otlp] : List ExporterKind)
+    check h s!"CFG18 mixed protocols {sigLabel} enabled" sig.enabled
+  checkEq h "CFG18 mixed protocols no warnings"
+    r3.warnings ([] : List Warning)
+
+  let r4 := parseEnv [("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "grpc")]
+  checkEq h "CFG18 signal-only grpc logs default endpoint"
+    r4.config.logs.endpoint (some "http://localhost:4317")
+  checkEq h "CFG18 signal-only grpc logs exporters"
+    r4.config.logs.exporters ([.otlp] : List ExporterKind)
+  check h "CFG18 signal-only grpc logs enabled" r4.config.logs.enabled
+  checkEq h "CFG18 signal-only grpc traces protocol default"
+    r4.config.traces.protocol .httpJson
+  checkEq h "CFG18 signal-only grpc traces endpoint none"
+    r4.config.traces.endpoint (none : Option String)
+  checkEq h "CFG18 signal-only grpc traces exporters empty"
+    r4.config.traces.exporters ([] : List ExporterKind)
+  checkEq h "CFG18 signal-only grpc no warnings"
+    r4.warnings ([] : List Warning)
+
+/-! CFG19 — General and per-signal TLS path and server-name variables. -/
+
+private def checkCfg19 (h : Harness) : IO Unit := do
+  let signalOf (c : Config) (sigName : String) : SignalConfig :=
+    if sigName == "traces" then c.traces
+    else if sigName == "logs" then c.logs
+    else c.metrics
+  let fieldOf (sig : SignalConfig) (suffix : String) : Option String :=
+    if suffix == "CERTIFICATE" then sig.certificate
+    else if suffix == "CLIENT_CERTIFICATE" then sig.clientCertificate
+    else if suffix == "CLIENT_KEY" then sig.clientKey
+    else sig.serverName
+  let tlsSuffixes : List (String × String × String) :=
+    [ ("CERTIFICATE", " /ca.pem ", "/ca.pem")
+    , ("CLIENT_CERTIFICATE", " /client.pem ", "/client.pem")
+    , ("CLIENT_KEY", " /client.key ", "/client.key")
+    , ("TLS_SERVER_NAME", " collector.example ", "collector.example")
+    ]
+  let r1 := parseEnv
+    [("OTEL_EXPORTER_OTLP_CERTIFICATE", " /ca.pem "),
+     ("OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE", " /client.pem "),
+     ("OTEL_EXPORTER_OTLP_CLIENT_KEY", " /client.key "),
+     ("OTEL_EXPORTER_OTLP_TLS_SERVER_NAME", " collector.example ")]
+  checkEq h "CFG19 generic TLS no warnings"
+    r1.warnings ([] : List Warning)
+  for (sigLabel, sig) in
+      [("traces", r1.config.traces), ("logs", r1.config.logs),
+       ("metrics", r1.config.metrics)] do
+    checkEq h s!"CFG19 generic {sigLabel} certificate"
+      sig.certificate (some "/ca.pem")
+    checkEq h s!"CFG19 generic {sigLabel} client certificate"
+      sig.clientCertificate (some "/client.pem")
+    checkEq h s!"CFG19 generic {sigLabel} client key"
+      sig.clientKey (some "/client.key")
+    checkEq h s!"CFG19 generic {sigLabel} server name"
+      sig.serverName (some "collector.example")
+
+  let r2 := parseEnv
+    [("OTEL_EXPORTER_OTLP_CERTIFICATE", "/ca.pem"),
+     ("OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE", "/client.pem"),
+     ("OTEL_EXPORTER_OTLP_CLIENT_KEY", "/client.key"),
+     ("OTEL_EXPORTER_OTLP_TLS_SERVER_NAME", "generic.example"),
+     ("OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE", " /t-ca.pem "),
+     ("OTEL_EXPORTER_OTLP_TRACES_CLIENT_CERTIFICATE", " /t-client.pem "),
+     ("OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY", " /t-client.key "),
+     ("OTEL_EXPORTER_OTLP_TRACES_TLS_SERVER_NAME", " traces.example "),
+     ("OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE", " /l-ca.pem "),
+     ("OTEL_EXPORTER_OTLP_METRICS_TLS_SERVER_NAME", " metrics.example ")]
+  checkEq h "CFG19 per-signal overrides no warnings"
+    r2.warnings ([] : List Warning)
+  checkEq h "CFG19 traces certificate override"
+    r2.config.traces.certificate (some "/t-ca.pem")
+  checkEq h "CFG19 traces client certificate override"
+    r2.config.traces.clientCertificate (some "/t-client.pem")
+  checkEq h "CFG19 traces client key override"
+    r2.config.traces.clientKey (some "/t-client.key")
+  checkEq h "CFG19 traces server name override"
+    r2.config.traces.serverName (some "traces.example")
+  checkEq h "CFG19 logs certificate override"
+    r2.config.logs.certificate (some "/l-ca.pem")
+  checkEq h "CFG19 logs client certificate inherits generic"
+    r2.config.logs.clientCertificate (some "/client.pem")
+  checkEq h "CFG19 logs client key inherits generic"
+    r2.config.logs.clientKey (some "/client.key")
+  checkEq h "CFG19 logs server name inherits generic"
+    r2.config.logs.serverName (some "generic.example")
+  checkEq h "CFG19 metrics certificate inherits generic"
+    r2.config.metrics.certificate (some "/ca.pem")
+  checkEq h "CFG19 metrics client certificate inherits generic"
+    r2.config.metrics.clientCertificate (some "/client.pem")
+  checkEq h "CFG19 metrics client key inherits generic"
+    r2.config.metrics.clientKey (some "/client.key")
+  checkEq h "CFG19 metrics server name override"
+    r2.config.metrics.serverName (some "metrics.example")
+
+  let sigPrefixes : List (String × String) :=
+    [("TRACES_", "traces"), ("LOGS_", "logs"), ("METRICS_", "metrics")]
+  for (sigPrefix, sigName) in sigPrefixes do
+    for (suffix, genericRaw, expected) in tlsSuffixes do
+      for (label, raw) in ([("empty", ""), ("whitespace", "   \t ")] : List (String × String)) do
+        let r := parseEnv
+          [ (s!"OTEL_EXPORTER_OTLP_{suffix}", genericRaw)
+          , (s!"OTEL_EXPORTER_OTLP_{sigPrefix}{suffix}", raw) ]
+        let sig := signalOf r.config sigName
+        checkEq h s!"CFG19 {sigName} {suffix} {label} inherits generic"
+          (fieldOf sig suffix) (some expected)
+        checkEq h s!"CFG19 {sigName} {suffix} {label} no warnings"
+          r.warnings ([] : List Warning)
+
+  for (sigPrefix, sigName) in sigPrefixes do
+    let r := parseEnv
+      [ ("OTEL_EXPORTER_OTLP_CERTIFICATE", "/ca.pem")
+      , ("OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE", "/client.pem")
+      , ("OTEL_EXPORTER_OTLP_CLIENT_KEY", "/client.key")
+      , ("OTEL_EXPORTER_OTLP_TLS_SERVER_NAME", "generic.example")
+      , (s!"OTEL_EXPORTER_OTLP_{sigPrefix}CERTIFICATE", " /s-ca.pem ")
+      , (s!"OTEL_EXPORTER_OTLP_{sigPrefix}CLIENT_CERTIFICATE", " /s-client.pem ")
+      , (s!"OTEL_EXPORTER_OTLP_{sigPrefix}CLIENT_KEY", " /s-client.key ")
+      , (s!"OTEL_EXPORTER_OTLP_{sigPrefix}TLS_SERVER_NAME", " specific.example ")
+      ]
+    checkEq h s!"CFG19 {sigName} full override no warnings"
+      r.warnings ([] : List Warning)
+    let sig := signalOf r.config sigName
+    checkEq h s!"CFG19 {sigName} certificate override"
+      sig.certificate (some "/s-ca.pem")
+    checkEq h s!"CFG19 {sigName} client certificate override"
+      sig.clientCertificate (some "/s-client.pem")
+    checkEq h s!"CFG19 {sigName} client key override"
+      sig.clientKey (some "/s-client.key")
+    checkEq h s!"CFG19 {sigName} server name override"
+      sig.serverName (some "specific.example")
+    for (_, otherName) in sigPrefixes do
+      if otherName != sigName then
+        let other := signalOf r.config otherName
+        checkEq h s!"CFG19 {sigName} override leaves {otherName} certificate generic"
+          other.certificate (some "/ca.pem")
+        checkEq h s!"CFG19 {sigName} override leaves {otherName} client certificate generic"
+          other.clientCertificate (some "/client.pem")
+        checkEq h s!"CFG19 {sigName} override leaves {otherName} client key generic"
+          other.clientKey (some "/client.key")
+        checkEq h s!"CFG19 {sigName} override leaves {otherName} server name generic"
+          other.serverName (some "generic.example")
+
+/-! PC1 — `http/protobuf` and `grpc` acceptance, overrides, and exported behavior. -/
 
 private def checkPc1 (h : Harness) : IO Unit := do
   let signalsOf (c : Otel.Config) :
       List (String × Otel.SignalConfig) :=
     [ ("traces", c.traces), ("logs", c.logs), ("metrics", c.metrics) ]
-  let checkAcceptedAll (label : String) (r : ParseResult) : IO Unit := do
-    checkEq h s!"PC1 {label} no warnings" r.warnings ([] : List Warning)
-    for (sigLabel, sig) in signalsOf r.config do
-      check h s!"PC1 {label} {sigLabel} protocol accepted non-json"
-        (acceptedNonJson sig.protocol) s!"protocol was {reprStr sig.protocol}"
-      check h s!"PC1 {label} {sigLabel} protocol is not httpJson"
-        (sig.protocol != .httpJson) s!"protocol was {reprStr sig.protocol}"
-      checkEq h s!"PC1 {label} {sigLabel} exporters"
-        sig.exporters ([.otlp] : List ExporterKind)
-      check h s!"PC1 {label} {sigLabel} enabled" sig.enabled
   for (label, raw) in
       ([("plain", "http/protobuf"), ("trimmed mixed case", "  HTTP/Protobuf  ")] :
         List (String × String)) do
     let r := parseEnv
       [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://e:4318"),
        ("OTEL_EXPORTER_OTLP_PROTOCOL", raw)]
-    checkAcceptedAll s!"generic {label}" r
+    checkEq h s!"PC1 protobuf generic {label} no warnings"
+      r.warnings ([] : List Warning)
+    for (sigLabel, sig) in signalsOf r.config do
+      checkEq h s!"PC1 protobuf generic {label} {sigLabel} protocol"
+        sig.protocol .httpProtobuf
+      checkEq h s!"PC1 protobuf generic {label} {sigLabel} endpoint"
+        sig.endpoint (some s!"http://e:4318/v1/{sigLabel}")
+      checkEq h s!"PC1 protobuf generic {label} {sigLabel} exporters"
+        sig.exporters ([.otlp] : List ExporterKind)
+      check h s!"PC1 protobuf generic {label} {sigLabel} enabled" sig.enabled
 
   let sigVars : List (String × String) :=
     [ ("traces", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL")
@@ -1419,10 +1675,8 @@ private def checkPc1 (h : Harness) : IO Unit := do
       r.warnings ([] : List Warning)
     for (sigLabel, sig) in signalsOf r.config do
       if sigLabel == sigName then
-        check h s!"PC1 {varName} overridden {sigLabel} protocol accepted non-json"
-          (acceptedNonJson sig.protocol) s!"protocol was {reprStr sig.protocol}"
-        check h s!"PC1 {varName} overridden {sigLabel} protocol is not httpJson"
-          (sig.protocol != .httpJson) s!"protocol was {reprStr sig.protocol}"
+        checkEq h s!"PC1 {varName} overridden {sigLabel} protocol"
+          sig.protocol .httpProtobuf
       else
         checkEq h s!"PC1 {varName} inheriting {sigLabel} protocol is httpJson"
           sig.protocol .httpJson
@@ -1442,8 +1696,8 @@ private def checkPc1 (h : Harness) : IO Unit := do
         checkEq h s!"PC1 generic protobuf plus {varName} overridden {sigLabel} is httpJson"
           sig.protocol .httpJson
       else
-        check h s!"PC1 generic protobuf plus {varName} other {sigLabel} accepted non-json"
-          (acceptedNonJson sig.protocol) s!"protocol was {reprStr sig.protocol}"
+        checkEq h s!"PC1 generic protobuf plus {varName} other {sigLabel} is protobuf"
+          sig.protocol .httpProtobuf
       checkEq h s!"PC1 generic protobuf plus {varName} {sigLabel} exporters"
         sig.exporters ([.otlp] : List ExporterKind)
       check h s!"PC1 generic protobuf plus {varName} {sigLabel} enabled" sig.enabled
@@ -1456,10 +1710,8 @@ private def checkPc1 (h : Harness) : IO Unit := do
       r2.warnings ([] : List Warning)
     for (sigLabel, sig) in signalsOf r2.config do
       if sigLabel == sigName then
-        check h s!"PC1 generic json plus {varName} overridden {sigLabel} accepted non-json"
-          (acceptedNonJson sig.protocol) s!"protocol was {reprStr sig.protocol}"
-        check h s!"PC1 generic json plus {varName} overridden {sigLabel} not httpJson"
-          (sig.protocol != .httpJson) s!"protocol was {reprStr sig.protocol}"
+        checkEq h s!"PC1 generic json plus {varName} overridden {sigLabel} is protobuf"
+          sig.protocol .httpProtobuf
       else
         checkEq h s!"PC1 generic json plus {varName} other {sigLabel} is httpJson"
           sig.protocol .httpJson
@@ -1467,48 +1719,280 @@ private def checkPc1 (h : Harness) : IO Unit := do
         sig.exporters ([.otlp] : List ExporterKind)
       check h s!"PC1 generic json plus {varName} {sigLabel} enabled" sig.enabled
 
-  let expectedGrpcWarning (varName : String) : Warning :=
-    mkWarning .unsupportedProtocol varName "grpc"
-      s!"{varName}: unsupported protocol 'grpc'; OTLP disabled (supported: http/json, http/protobuf)"
-  let r3 := parseEnv
-    [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://e:4318"),
-     ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")]
-  checkEq h "PC1 unsupported grpc exact new warning"
-    r3.warnings [expectedGrpcWarning "OTEL_EXPORTER_OTLP_PROTOCOL"]
-  for (sigLabel, sig) in signalsOf r3.config do
-    checkEq h s!"PC1 unsupported grpc {sigLabel} protocol"
-      sig.protocol (.unsupported "grpc")
-    checkEq h s!"PC1 unsupported grpc {sigLabel} exporters empty"
-      sig.exporters ([] : List ExporterKind)
-    check h s!"PC1 unsupported grpc {sigLabel} disabled" (!sig.enabled)
+  for (label, raw) in
+      ([("plain", "grpc"), ("trimmed mixed case", "  GRPC  ")] :
+        List (String × String)) do
+    let r := parseEnv
+      [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://e:4318"),
+       ("OTEL_EXPORTER_OTLP_PROTOCOL", raw)]
+    checkEq h s!"PC1 grpc generic {label} no warnings"
+      r.warnings ([] : List Warning)
+    for (sigLabel, sig) in signalsOf r.config do
+      checkEq h s!"PC1 grpc generic {label} {sigLabel} protocol"
+        sig.protocol .grpc
+      checkEq h s!"PC1 grpc generic {label} {sigLabel} endpoint"
+        sig.endpoint (some "http://e:4318")
+      checkEq h s!"PC1 grpc generic {label} {sigLabel} exporters"
+        sig.exporters ([.otlp] : List ExporterKind)
+      check h s!"PC1 grpc generic {label} {sigLabel} enabled" sig.enabled
 
-  let r4 := parseEnv
+  for (sigName, varName) in sigVars do
+    let r := parseEnv
+      [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://e:4318"),
+       ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
+       (varName, "http/json")]
+    checkEq h s!"PC1 generic grpc plus {varName} json no warnings"
+      r.warnings ([] : List Warning)
+    for (sigLabel, sig) in signalsOf r.config do
+      if sigLabel == sigName then
+        checkEq h s!"PC1 generic grpc plus {varName} overridden {sigLabel} is httpJson"
+          sig.protocol .httpJson
+      else
+        checkEq h s!"PC1 generic grpc plus {varName} other {sigLabel} is grpc"
+          sig.protocol .grpc
+      checkEq h s!"PC1 generic grpc plus {varName} {sigLabel} exporters"
+        sig.exporters ([.otlp] : List ExporterKind)
+      check h s!"PC1 generic grpc plus {varName} {sigLabel} enabled" sig.enabled
+
+  let r3 := parseEnv
     [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://e:4318"),
      ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
      ("OTEL_TRACES_EXPORTER", "console"),
      ("OTEL_LOGS_EXPORTER", "file"),
      ("OTEL_METRICS_EXPORTER", "flat")]
-  checkEq h "PC1 unsupported grpc preserves non-otlp exporters: only protocol warning"
-    r4.warnings [expectedGrpcWarning "OTEL_EXPORTER_OTLP_PROTOCOL"]
-  checkEq h "PC1 unsupported grpc preserves console exporter"
-    r4.config.traces.exporters ([.console] : List ExporterKind)
-  check h "PC1 unsupported grpc console signal enabled" r4.config.traces.enabled
-  checkEq h "PC1 unsupported grpc preserves file exporter"
-    r4.config.logs.exporters ([.file] : List ExporterKind)
-  check h "PC1 unsupported grpc file signal enabled" r4.config.logs.enabled
-  checkEq h "PC1 unsupported grpc preserves flat exporter"
-    r4.config.metrics.exporters ([.flat] : List ExporterKind)
-  check h "PC1 unsupported grpc flat signal enabled" r4.config.metrics.enabled
+  checkEq h "PC1 grpc preserves non-otlp exporters: no warnings"
+    r3.warnings ([] : List Warning)
+  checkEq h "PC1 grpc preserves console exporter"
+    r3.config.traces.exporters ([.console] : List ExporterKind)
+  check h "PC1 grpc console signal enabled" r3.config.traces.enabled
+  checkEq h "PC1 grpc preserves file exporter"
+    r3.config.logs.exporters ([.file] : List ExporterKind)
+  check h "PC1 grpc file signal enabled" r3.config.logs.enabled
+  checkEq h "PC1 grpc preserves flat exporter"
+    r3.config.metrics.exporters ([.flat] : List ExporterKind)
+  check h "PC1 grpc flat signal enabled" r3.config.metrics.enabled
 
-  let r5 := parseEnv
+  let r4 := parseEnv
     [("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
      ("OTEL_TRACES_EXPORTER", "otlp")]
-  checkEq h "PC1 unsupported grpc no endpoint keeps only protocol warning"
-    r5.warnings [expectedGrpcWarning "OTEL_EXPORTER_OTLP_PROTOCOL"]
-  checkEq h "PC1 unsupported grpc no endpoint otlp removed"
-    r5.config.traces.exporters ([] : List ExporterKind)
-  check h "PC1 unsupported grpc no endpoint traces disabled"
-    (!r5.config.traces.enabled)
+  checkEq h "PC1 grpc default endpoint no warnings"
+    r4.warnings ([] : List Warning)
+  checkEq h "PC1 grpc default endpoint traces endpoint"
+    r4.config.traces.endpoint (some "http://localhost:4317")
+  checkEq h "PC1 grpc default endpoint logs endpoint"
+    r4.config.logs.endpoint (some "http://localhost:4317")
+  checkEq h "PC1 grpc default endpoint metrics endpoint"
+    r4.config.metrics.endpoint (some "http://localhost:4317")
+  for (sigLabel, sig) in signalsOf r4.config do
+    checkEq h s!"PC1 grpc default endpoint {sigLabel} exporters"
+      sig.exporters ([.otlp] : List ExporterKind)
+    check h s!"PC1 grpc default endpoint {sigLabel} enabled" sig.enabled
+
+/-! CFG20 — OTLP protocol acceptance and protocol-aware endpoint resolution. -/
+
+private def checkCfg20 (h : Harness) : IO Unit := do
+  let signalsOf (c : Config) : List (String × SignalConfig) :=
+    [ ("traces", c.traces), ("logs", c.logs), ("metrics", c.metrics) ]
+  for (label, raw) in
+      ([("plain", "grpc"), ("trimmed mixed case", "  GRPC  ")] :
+        List (String × String)) do
+    let r := parseEnv
+      [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://e:4318///"),
+       ("OTEL_EXPORTER_OTLP_PROTOCOL", raw)]
+    checkEq h s!"CFG20 grpc generic {label} no warnings"
+      r.warnings ([] : List Warning)
+    for (sigLabel, sig) in signalsOf r.config do
+      checkEq h s!"CFG20 grpc generic {label} {sigLabel} exporters"
+        sig.exporters ([.otlp] : List ExporterKind)
+      check h s!"CFG20 grpc generic {label} {sigLabel} enabled" sig.enabled
+      checkEq h s!"CFG20 grpc generic {label} {sigLabel} endpoint base without v1 path"
+        sig.endpoint (some "http://e:4318")
+
+  for (sigName, varName) in
+      ([ ("traces", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL")
+       , ("logs", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL")
+       , ("metrics", "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL") ] :
+        List (String × String)) do
+    let r := parseEnv
+      [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://e:4318///"),
+       ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
+       (varName, "  http/protobuf  ")]
+    checkEq h s!"CFG20 {varName} override no warnings"
+      r.warnings ([] : List Warning)
+    for (sigLabel, sig) in signalsOf r.config do
+      if sigLabel == sigName then
+        checkEq h s!"CFG20 {varName} overridden {sigLabel} endpoint has signal path"
+          sig.endpoint (some s!"http://e:4318/v1/{sigLabel}")
+      else
+        checkEq h s!"CFG20 {varName} inheriting {sigLabel} endpoint is grpc base"
+          sig.endpoint (some "http://e:4318")
+
+  let rDefault := parseEnv
+    [("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
+     ("OTEL_TRACES_EXPORTER", "otlp")]
+  checkEq h "CFG20 grpc default endpoint no warnings"
+    rDefault.warnings ([] : List Warning)
+  for (sigLabel, sig) in signalsOf rDefault.config do
+    checkEq h s!"CFG20 grpc default endpoint {sigLabel} endpoint"
+      sig.endpoint (some "http://localhost:4317")
+    checkEq h s!"CFG20 grpc default endpoint {sigLabel} exporters"
+      sig.exporters ([.otlp] : List ExporterKind)
+    check h s!"CFG20 grpc default endpoint {sigLabel} enabled" sig.enabled
+
+  let rControl := parseEnv [("OTEL_TRACES_EXPORTER", "otlp")]
+  checkEq h "CFG20 http/json no endpoint control endpoint none"
+    rControl.config.traces.endpoint (none : Option String)
+  checkEq h "CFG20 http/json no endpoint control drops otlp"
+    rControl.config.traces.exporters ([] : List ExporterKind)
+  check h "CFG20 http/json no endpoint control disabled"
+    (!rControl.config.traces.enabled)
+  checkEq h "CFG20 http/json no endpoint control warning exact"
+    rControl.warnings
+    [mkWarning .missingOtlpEndpoint "OTEL_TRACES_EXPORTER" ""
+      "OTEL_TRACES_EXPORTER: otlp requested but no endpoint is configured; otlp disabled"]
+
+/-! CFG21 — TLS per-signal inheritance/override/trimming via parsed structure. -/
+
+private def checkCfg21 (h : Harness) : IO Unit := do
+  let signalOf (c : Config) (sigName : String) : SignalConfig :=
+    if sigName == "traces" then c.traces
+    else if sigName == "logs" then c.logs
+    else c.metrics
+  let signals : List (String × String) :=
+    [ ("TRACES_", "traces"), ("LOGS_", "logs"), ("METRICS_", "metrics") ]
+  let newSuffixes : List String :=
+    [ "CLIENT_CERTIFICATE", "CLIENT_KEY", "TLS_SERVER_NAME" ]
+  let baseline := (parseEnv []).config
+
+  -- 1. Generic inheritance and trimming for each new TLS suffix.
+  for suffix in newSuffixes do
+    let genericVar := s!"OTEL_EXPORTER_OTLP_{suffix}"
+    let padded := parseEnv [(genericVar, " /value ")]
+    let trimmed := parseEnv [(genericVar, "/value")]
+    checkEq h s!"CFG21 {suffix} generic padded no warnings"
+      padded.warnings ([] : List Warning)
+    checkEq h s!"CFG21 {suffix} generic padded config equals trimmed config"
+      padded.config trimmed.config
+    let firstSig := signalOf padded.config "traces"
+    for (_, sigName) in signals do
+      checkEq h s!"CFG21 {suffix} generic padded {sigName} equals trimmed"
+        (signalOf padded.config sigName) (signalOf trimmed.config sigName)
+      check h s!"CFG21 {suffix} generic value changes {sigName} from baseline"
+        (signalOf padded.config sigName != signalOf baseline sigName)
+    checkEq h s!"CFG21 {suffix} generic value inherits equally to logs"
+      (signalOf padded.config "logs") firstSig
+    checkEq h s!"CFG21 {suffix} generic value inherits equally to metrics"
+      (signalOf padded.config "metrics") firstSig
+
+  -- 2. Distinct field landing across the three generic single-variable parses.
+  let genericParses : List (String × ParseResult) :=
+    newSuffixes.map (fun suffix =>
+      (suffix, parseEnv [(s!"OTEL_EXPORTER_OTLP_{suffix}", "/generic-value")]))
+  for (suffixA, resultA) in genericParses do
+    check h s!"CFG21 {suffixA} generic parse differs from baseline traces"
+      (resultA.config.traces != baseline.traces)
+    for (_, sigName) in signals do
+      checkEq h s!"CFG21 {suffixA} generic parse keeps {sigName} certificate none"
+        (signalOf resultA.config sigName).certificate (none : Option String)
+    for (suffixB, resultB) in genericParses do
+      if suffixA != suffixB then
+        check h s!"CFG21 {suffixA} vs {suffixB} generic parse traces differ"
+          (resultA.config.traces != resultB.config.traces)
+
+  -- 3. Existing certificate control (detector validity).
+  let certGeneric := "/generic-cert.pem"
+  let certBase := parseEnv
+    [("OTEL_EXPORTER_OTLP_CERTIFICATE", s!" {certGeneric} ")]
+  checkEq h "CFG21 certificate control generic no warnings"
+    certBase.warnings ([] : List Warning)
+  for (_, sigName) in signals do
+    checkEq h s!"CFG21 certificate control generic {sigName} certificate"
+      (signalOf certBase.config sigName).certificate (some certGeneric)
+  for (sigPrefix, sigName) in signals do
+    let certOverride := s!"/override-{sigName}-cert.pem"
+    let withOverride := parseEnv
+      [ ("OTEL_EXPORTER_OTLP_CERTIFICATE", certGeneric)
+      , (s!"OTEL_EXPORTER_OTLP_{sigPrefix}CERTIFICATE", s!"  {certOverride}  ") ]
+    checkEq h s!"CFG21 certificate control {sigName} override no warnings"
+      withOverride.warnings ([] : List Warning)
+    for (_, otherSig) in signals do
+      let expected :=
+        if otherSig == sigName then some certOverride else some certGeneric
+      checkEq h s!"CFG21 certificate control {sigName} override binds {otherSig} certificate"
+        (signalOf withOverride.config otherSig).certificate expected
+    let withWhitespace := parseEnv
+      [ ("OTEL_EXPORTER_OTLP_CERTIFICATE", certGeneric)
+      , (s!"OTEL_EXPORTER_OTLP_{sigPrefix}CERTIFICATE", "   \t ") ]
+    checkEq h s!"CFG21 certificate control {sigName} whitespace override no warnings"
+      withWhitespace.warnings ([] : List Warning)
+    for (_, otherSig) in signals do
+      checkEq h s!"CFG21 certificate control {sigName} whitespace inherits generic on {otherSig}"
+        (signalOf withWhitespace.config otherSig).certificate (some certGeneric)
+  let certUnset := parseEnv []
+  for (_, sigName) in signals do
+    checkEq h s!"CFG21 certificate control unset {sigName} certificate none"
+      (signalOf certUnset.config sigName).certificate (none : Option String)
+
+  -- 4. Per-signal override/inheritance matrix for each new suffix.
+  for suffix in newSuffixes do
+    let genericVar := s!"OTEL_EXPORTER_OTLP_{suffix}"
+    let genericOnly := parseEnv [(genericVar, "/generic")]
+    for (sigPrefix, sigName) in signals do
+      let sigVar := s!"OTEL_EXPORTER_OTLP_{sigPrefix}{suffix}"
+      let override := parseEnv
+        [ (genericVar, "/generic")
+        , (sigVar, " /specific ") ]
+      checkEq h s!"CFG21 {suffix} {sigName} override no warnings"
+        override.warnings ([] : List Warning)
+      check h s!"CFG21 {suffix} {sigName} override differs from generic-only"
+        (signalOf override.config sigName != signalOf genericOnly.config sigName)
+      check h s!"CFG21 {suffix} {sigName} override differs from baseline"
+        (signalOf override.config sigName != signalOf baseline sigName)
+      for (_, otherSig) in signals do
+        if otherSig != sigName then
+          checkEq h s!"CFG21 {suffix} {sigName} override leaves {otherSig} at generic-only"
+            (signalOf override.config otherSig) (signalOf genericOnly.config otherSig)
+
+      for (label, raw) in
+          ([("whitespace", "   \t "), ("empty", "")] : List (String × String)) do
+        let r := parseEnv
+          [ (genericVar, "/generic")
+          , (sigVar, raw) ]
+        checkEq h s!"CFG21 {suffix} {sigName} {label} per-signal no warnings"
+          r.warnings ([] : List Warning)
+        checkEq h s!"CFG21 {suffix} {sigName} {label} per-signal config equals generic-only"
+          r.config genericOnly.config
+
+      let signalOnly := parseEnv [(sigVar, " /specific ")]
+      checkEq h s!"CFG21 {suffix} {sigName} signal-only no warnings"
+        signalOnly.warnings ([] : List Warning)
+      check h s!"CFG21 {suffix} {sigName} signal-only differs from baseline"
+        (signalOf signalOnly.config sigName != signalOf baseline sigName)
+      for (_, otherSig) in signals do
+        if otherSig != sigName then
+          checkEq h s!"CFG21 {suffix} {sigName} signal-only leaves {otherSig} at baseline"
+            (signalOf signalOnly.config otherSig) (signalOf baseline otherSig)
+
+      for (label, genericRaw) in
+          ([("empty", ""), ("whitespace", "   \t ")] : List (String × String)) do
+        let r := parseEnv
+          [ (genericVar, genericRaw)
+          , (sigVar, " /specific ") ]
+        checkEq h s!"CFG21 {suffix} {sigName} {label} generic with per-signal no warnings"
+          r.warnings ([] : List Warning)
+        checkEq h s!"CFG21 {suffix} {sigName} {label} generic with per-signal equals signal-only"
+          r.config signalOnly.config
+
+  -- 5. Generic-only whitespace/empty value yields baseline.
+  for suffix in newSuffixes do
+    let genericVar := s!"OTEL_EXPORTER_OTLP_{suffix}"
+    for (label, raw) in
+        ([("whitespace", "  \t "), ("empty", "")] : List (String × String)) do
+      let r := parseEnv [(genericVar, raw)]
+      checkEq h s!"CFG21 {suffix} generic-only {label} no warnings"
+        r.warnings ([] : List Warning)
+      checkEq h s!"CFG21 {suffix} generic-only {label} config equals baseline"
+        r.config baseline
 
 def checkConfig (h : Harness) : IO Unit := do
   checkCfg1 h
@@ -1528,6 +2012,10 @@ def checkConfig (h : Harness) : IO Unit := do
   checkCfg15 h
   checkCfg16 h
   checkCfg17 h
+  checkCfg18 h
+  checkCfg19 h
   checkPc1 h
+  checkCfg20 h
+  checkCfg21 h
 
 end OtelTest

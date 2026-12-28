@@ -142,6 +142,32 @@ def fileSink (config : Config := {}) (minSeverityNumber : Nat := 0) (enabled : B
         let sink ← buildExporterSink exporter "file" minSeverityNumber delivery reporter clock
         pure (.ok sink)
 
+/-- Build a log sink from a backend-provided OTLP log exporter factory.
+
+This is the backend-aware OTLP sink construction used by `Otel.Install`: the same format
+validation and disabled-policy handling as `otlpSink` run before `makeExporter` is called with
+the effective `Config` whose `logs` signal is marked enabled, so no backend session starts for a
+disabled sink or unsupported console format. -/
+def otlpSinkWithExporter (config : Config := {}) (minSeverityNumber : Nat := 0)
+    (enabled : Bool := true) (delivery : SinkDelivery := .async)
+    (makeExporter : Config → IO (Except ExportError LogExporter))
+    (reporter : SinkFailureReporter := defaultSinkFailureReporter)
+    (clock : Clock := Clock.system) : IO (Except ExportError LogSink) := do
+  if !enabled then
+    pure (.ok (LogSink.disabled "otlp" minSeverityNumber))
+  else if config.console.format != .otlp then
+    pure (.error (configureRefusal "otlp"
+      s!"unsupported console format '{consoleFormatName config.console.format}' \
+        (only otlp is supported)"))
+  else
+    let effective : Config :=
+      { config with logs := { config.logs with enabled := true } }
+    match ← makeExporter effective with
+    | Except.error error => pure (.error error)
+    | Except.ok exporter =>
+        let sink ← buildExporterSink exporter "otlp" minSeverityNumber delivery reporter clock
+        pure (.ok sink)
+
 /-- Build a log sink encoding records as OTLP/HTTP through `Otel.Export.OtlpHttp.logsExporter`.
 
 Encoding follows `config.logs.protocol`: `http/json` passes each `LogRecord` unflattened to
@@ -156,21 +182,12 @@ def otlpSink (config : Config := {}) (minSeverityNumber : Nat := 0) (enabled : B
     (delivery : SinkDelivery := .async)
     (transport : Otel.Export.Transport.Transport := Otel.Export.Transport.defaultTransport)
     (reporter : SinkFailureReporter := defaultSinkFailureReporter)
-    (clock : Clock := Clock.system) : IO (Except ExportError LogSink) := do
-  if !enabled then
-    pure (.ok (LogSink.disabled "otlp" minSeverityNumber))
-  else if config.console.format != .otlp then
-    pure (.error (configureRefusal "otlp"
-      s!"unsupported console format '{consoleFormatName config.console.format}' \
-        (only otlp is supported)"))
-  else
-    let effective : Config :=
-      { config with logs := { config.logs with enabled := true } }
-    match Otel.Export.OtlpHttp.logsExporter effective transport with
-    | Except.error error => pure (.error error)
-    | Except.ok exporter =>
-        let sink ← buildExporterSink exporter "otlp" minSeverityNumber delivery reporter clock
-        pure (.ok sink)
+    (clock : Clock := Clock.system) : IO (Except ExportError LogSink) :=
+  otlpSinkWithExporter config (minSeverityNumber := minSeverityNumber) (enabled := enabled)
+    (delivery := delivery)
+    (makeExporter := fun effective =>
+      pure (Otel.Export.OtlpHttp.logsExporter effective transport))
+    (reporter := reporter) (clock := clock)
 
 end Log
 

@@ -591,7 +591,7 @@ private def checkIn5 (h : Harness) : IO Unit := do
   try
     let in5aEnv : List (String × String) :=
       [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
-      , ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
+      , ("OTEL_EXPORTER_OTLP_PROTOCOL", "bogus")
       , ("OTEL_BSP_SCHEDULE_DELAY", "0")
       , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
     let parsed := Config.parse in5aEnv
@@ -601,9 +601,9 @@ private def checkIn5 (h : Harness) : IO Unit := do
       (parsed.warnings.length == 1 &&
         w.code == WarningCode.unsupportedProtocol &&
         w.«variable» == "OTEL_EXPORTER_OTLP_PROTOCOL" &&
-        w.value == "grpc" &&
+        w.value == "bogus" &&
         w.message.contains "unsupported protocol" &&
-        w.message.contains "grpc")
+        w.message.contains "bogus")
     let bundle ← registerBundle bundlesA
       (← Otel.Install.installFromParseResult parsed teA.opts)
     checkEq h "IN5A warnings preserve config then noExporter" bundle.warnings

@@ -155,6 +155,9 @@ private def mkExporter {α : Type} (signalName : String) (signalConfig : SignalC
       let bodyOf : List α → String := fun records => bodyString (encodeProtobuf records)
       pure (mkBodyExporter signalName endpoint signalConfig.timeoutMs signalConfig.certificate
         headers bodyOf transport)
+  | .grpc =>
+      throw (configureError signalName
+        "unsupported protocol 'grpc' (supported: http/json, http/protobuf)")
   | .unsupported name =>
       throw (configureError signalName
         s!"unsupported protocol '{name}' (supported: http/json, http/protobuf)")
