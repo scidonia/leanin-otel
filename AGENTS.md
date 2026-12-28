@@ -12,8 +12,9 @@
 
 - Contract suites live under `test/OtelTest/`, including subdirectories, and are registered
   via `test/OtelTest.lean` and subdirectory aggregators such as `test/OtelTest/LeanIn.lean`.
-- Tests are deterministic: use injected clocks and random-draw sources, and never reach the
-  network or external filesystem state.
+- Tests are deterministic: use injected clocks and random-draw sources. Suites may use loopback
+  sockets and local temporary files/directories, but never contact an external network or rely
+  on external filesystem state.
 - Production modules (`Otel.lean` and `Otel/*.lean`) import Lean core/Std modules and sibling
   `Otel.*` modules only, except the LeanIn integration in `Otel/LeanIn.lean` and
   `Otel/LeanIn/`, which may import `LeanIn.*`. No production module imports the Lean
