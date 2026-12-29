@@ -41,7 +41,7 @@ The script first checks fixture layout, source boundary, and manifest closure, t
 
 **Boundary.** The standalone fixture package on disk under `tests/apps/all-otlp/` (`lakefile.toml`, `lean-toolchain`, `lake-manifest.json`, `Main.lean`), the built `all-otlp-app` executable (one build, same binary run three times), its process stdout/stderr and exit status under explicit standard `OTEL_*` environments, and the observable records of loopback peers: `tests/http/tls_collector.py` with committed `tests/http/certs/{ca.pem,server.crt,server.key}` for HTTPS OTLP/HTTP (`http/json`, `http/protobuf`), and `packages/otlp/tests/otlp-peer -tls -cert-dir <temp>` for gRPC TLS (`grpc`). The script observes peer-captured requests/state externally (HTTP collector JSONL output; gRPC peer control RPC state or equivalent loopback observation of its captured requests/connections); it does not reach into private app fields and uses no external network service.
 
-**Given.** A checkout at the Slice 2 worktree state containing `tests/apps/all-otlp/` with:
+**Given.** A checkout containing the all-OTLP fixture at `tests/apps/all-otlp/` with:
 
 - `lakefile.toml` declaring package `otelAllOtlpApp`, default target `all-otlp-app`, exactly two `[[require]]` entries — `leanin-otel` at path `../../..` and `leanin-otel-otlp` at path `../../../packages/otlp` (no direct `leanin`, `leanin-grpc`, `http`, `transport-*`, `sc_tls`, or `protobuf` requirement) — `warningAsError = true`, `precompileImports = true`, `packagesDir = "../../../packages/otlp/.lake/packages"`, and executable `all-otlp-app` rooted at `Main` with `moreLinkArgs = ["-luv", "-lssl", "-lcrypto"]`;
 - `lean-toolchain` pinned to `leanprover/lean4:v4.35.0`;
