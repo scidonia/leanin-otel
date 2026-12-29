@@ -1,8 +1,10 @@
 # leanin-otel
 
-This repository provides four Lean 4 Lake packages: two provide OpenTelemetry traces, logs and
-metrics for LeanIn programs, and the other two are optional packages for a native journald log
-sink and OTLP/gRPC export:
+This repository provides four Lean 4 Lake packages: the dependency-light emission API, the
+network-free core SDK that builds on it, an optional combined OTLP exporter package, and an
+optional native journald log sink. See [docs/packages.md](docs/packages.md) for the final
+package layout, library-versus-application dependency rules, all-protocol environment/TLS
+behavior, application wiring and gate commands.
 
 - `leanin-otel-api` under `packages/api` provides the dependency-light emission API:
   - an immutable telemetry model (`Otel.Value`, `Otel.Attributes`, `Otel.TraceContext`,
@@ -19,27 +21,37 @@ sink and OTLP/gRPC export:
     `SinkError`, `SinkFailure`, `SinkFailureReporter` and `defaultSinkFailureReporter`;
   - LeanIn ambient-context integration (`Otel.LeanIn`): span combinators, W3C header
     propagation helpers, pinned combinators and a service handler wrapper.
-- the root `leanin-otel` package provides the SDK and depends on `leanin-otel-api`:
-  - OTLP encoders (`Otel.Otlp` for JSON and `Otel.Otlp.Protobuf` for proto3 wire format) and
-    OTLP-over-HTTP (`http/json` and `http/protobuf`), console, flat-JSON and rotating JSONL
-    file exporters;
+- the root `leanin-otel` package provides the network-free core SDK and depends on
+  `leanin-otel-api`:
+  - the single environment parser and resource detection (`Otel.Config`, `Otel.Resource`),
+    including the OTLP protocol, endpoint, header, timeout and TLS variables;
   - the bounded, background export queue implementation with explicit `flush` and `shutdown`
-    (`Otel.Export`, including `ExportQueue.create`);
-  - environment configuration and resource detection (`Otel.Config`, `Otel.Resource`);
+    (`Otel.Export`, including `ExportQueue.create`) and the transport-neutral OTLP backend
+    seam (`Otel.Export.Backend`);
+  - console, flat-JSON and rotating JSONL file exporters (`Otel.Export.Console`,
+    `Otel.Export.Flat`, `Otel.Export.File`) and OTLP/JSON encoders (`Otel.Otlp`); the core
+    SDK links no HTTP, TLS, gRPC, protobuf or transport package;
   - SDK providers (`Otel.Tracer.Provider`, `Otel.Log.Provider`, `Otel.Metrics.Provider`),
     including `LoggerProvider.withSinks` and the built-in log sinks `Otel.Log.stdoutSink`,
-    `stderrSink`, `fileSink` and `otlpSink`;
+    `stderrSink`, `fileSink` and backend-provided `otlpSinkWithExporter`;
   - an installation entry point (`Otel.Install`) that turns configuration and a resource into
-    a `Telemetry` bundle;
+    a `Telemetry` bundle and selects OTLP exporters from `Options.otlpBackends` (empty by
+    default);
   - test helpers (`Otel.Testing`).
-- `leanin-otel-grpc` under `packages/grpc` is an optional standalone Lake package providing
-  OTLP/gRPC exporters for traces, logs and metrics over one reused `GrpcLeanin` channel
-  (`Otel.Grpc.tracesExporter`/`logsExporter`/`metricsExporter` over the root
-  `Otel.Otlp.Protobuf` encoders and an opaque `Otel.Grpc.Client`), with package-local
-  OTLP/gRPC environment configuration (`Otel.Grpc.Config`: `grpc` protocol, default port
-  `4317`, cleartext h2c and TLS); it is pinned to the published `leanin-grpc` release. See
-  [packages/grpc/README.md](packages/grpc/README.md). Neither `leanin-otel-api` nor root
-  `leanin-otel` depends on it.
+- `leanin-otel-otlp` under `packages/otlp` is an optional standalone Lake package providing
+  the combined OTLP exporters over the shared `Otel.Config` and the transport-neutral
+  `Otel.Export.Backend` seam: `http/json` and `http/protobuf` HTTP exporters (with the default
+  transport backed by the released `sc-http-lean` v0.34.3 `transport-std` adapter and pure
+  proto3 encoders in `Otel.Otlp.Protobuf`) and `grpc` exporters for traces, logs and metrics
+  over one reused `GrpcLeanin` channel with TLS. `Otel.Otlp.backends` is the single list an
+  application passes to `Options.otlpBackends`; it contains one HTTP backend advertising
+  `http/json` and `http/protobuf` and one gRPC backend advertising `grpc`. The standalone
+  `packages/grpc` package and its duplicate package-local `Otel.Grpc.Config` parser are
+  removed; all OTLP configuration comes from root `Otel.Config`. The package is pinned to the
+  published `leanin-grpc` v0.2.1, `sc-http-lean` v0.34.3 (`http`, `transport-std`,
+  `transport-leanin`), `sc_tls` v0.9.0, `protobuf` v0.4.0 and `LeanIn` v0.36.0 releases; its
+  full pin table is in [packages/otlp/README.md](packages/otlp/README.md). Neither
+  `leanin-otel-api` nor root `leanin-otel` depends on it.
 - `leanin-otel-journald` under `packages/journald` is an optional standalone Lake package
   providing the native systemd journal log sink `Otel.Journald.sink`: it encodes each
   `LogRecord` with the native journal protocol and sends one Unix datagram per record to
@@ -57,8 +69,8 @@ log sink contract. It does not import `Otel.Install`,
 `Otel.Config`, `Otel.Resource`, `Otel.Json`, `Otel.Otlp`, `Otel.Export`, `Otel.Testing` or
 exporter modules. The root package does not declare a module `Otel`; SDK consumers import the
 root modules they use explicitly. The API package's manifest contains only pinned LeanIn and
-its inherited `leanin-core` path package, with no exporter, installation, `sc-http-lean` or
-`leanin-grpc` dependency.
+its inherited `leanin-core` path package, with no exporter, installation, HTTP/TLS, gRPC,
+protobuf or journald dependency.
 
 ## Requirements and build
 
@@ -70,31 +82,31 @@ its inherited `leanin-core` path package, with no exporter, installation, `sc-ht
   installation.
 - The LeanIn dependency is pinned from Git at revision
   `02b5feb520ee03e2a33eef7cb38591c84be6e70a` (LeanIn v0.36.0) in `lakefile.lean`,
-  `packages/api/lakefile.lean` and `test/lakefile.toml`; `packages/grpc/lakefile.lean` pins
-  LeanIn for that optional package at tag `v0.36.0`, resolved to the same revision in its
-  manifest, and its full release pin table is recorded in
-  [packages/grpc/README.md](packages/grpc/README.md). `packages/journald/lakefile.lean`
-  requires only `leanin-otel-api` by path, and its manifest inherits the same pinned LeanIn
-  revision; see [packages/journald/README.md](packages/journald/README.md). The API-only
-  consumer fixture requires only `leanin-otel-api` and inherits the pinned LeanIn package in
-  its manifest. `lake-manifest.json`, `test/lake-manifest.json`,
-  `packages/api/lake-manifest.json`, `test/api-consumer/lake-manifest.json`,
-  `packages/grpc/lake-manifest.json`, `packages/journald/lake-manifest.json` and
-  `flake.lock` are tracked; the optional packages also track their own `lakefile.lean`,
-  `lake-manifest.json`, `lean-toolchain` and `README.md` under `packages/grpc` and
-  `packages/journald`.
-- The root package additionally requires the released `sc-http-lean` v0.34.3 `http` package
-  and its `«transport-std»` subpackage (subdirectory `packages/transport-std`) from
-  `https://github.com/scidonia/sc-http-lean.git`, materialized at revision
-  `e51a749c06958cfa45f1b640d670bad9dcec1b6e`; the materialized closure also contains inherited
-  `sc_tls` from `https://github.com/scidonia/sc-tls-lean.git` at v0.9.0 (revision
-  `d6496a88f9a08288b9fb418a40144095175deb86`). The API package still requires only LeanIn, so
-  `packages/api/lake-manifest.json` contains only `leanin` and inherited `leanin-core`, with no
-  `sc-http-lean` or `sc_tls` dependency. `test/lake-manifest.json` carries the inherited `http`,
-  `«transport-std»` and `sc_tls` entries, and `test/lakefile.toml` links the test executable
-  against OpenSSL (`-lssl`, `-lcrypto`).
+  `packages/api/lakefile.lean`, `test/lakefile.toml` and `packages/otlp/lakefile.lean` (tag
+  `v0.36.0`, resolved to the same revision in its manifest); the OTLP package's full release
+  pin table is recorded in [packages/otlp/README.md](packages/otlp/README.md).
+  `packages/journald/lakefile.lean` requires only `leanin-otel-api` by path, and its manifest
+  inherits the same pinned LeanIn revision; see [packages/journald/README.md](packages/journald/README.md).
+  The API-only consumer fixture and both application fixtures require only path packages and
+  inherit the pinned LeanIn package in their manifests. Tracked manifests are
+  `lake-manifest.json`, `test/lake-manifest.json`, `packages/api/lake-manifest.json`,
+  `packages/otlp/lake-manifest.json`, `test/api-consumer/lake-manifest.json`,
+  `packages/journald/lake-manifest.json`, `tests/apps/console-file/lake-manifest.json`,
+  `tests/apps/all-otlp/lake-manifest.json` and `flake.lock`; the optional packages also track
+  their own `lakefile.lean`, `lake-manifest.json`, `lean-toolchain` and `README.md` under
+  `packages/otlp` and `packages/journald`.
+- The root and API packages require no HTTP, TLS, gRPC or protobuf package. Root
+  `lakefile.lean` and `lake-manifest.json` contain only the `packages/api` path edge, pinned
+  LeanIn and inherited `leanin-core`; `packages/api/lake-manifest.json` contains only `leanin`
+  and inherited `leanin-core`; `test/lakefile.toml` requires the root package and pinned
+  LeanIn and links no OpenSSL libraries, and `test/lake-manifest.json` contains only
+  `leanin-otel`, inherited `leanin`, `leanin-core` and `leanin-otel-api`. The optional
+  `packages/otlp` package declares the released `leanin-grpc` v0.2.1, `sc-http-lean` v0.34.3
+  (`http`, `transport-std`, `transport-leanin`), `sc_tls` v0.9.0 and `protobuf` v0.4.0 pins
+  in `packages/otlp/lakefile.lean`, materialized in `packages/otlp/lake-manifest.json`; see
+  the pin table in [packages/otlp/README.md](packages/otlp/README.md).
 - The core package libraries (`Otel.LeanIn` in `packages/api` and `Otel.Install` at the root)
-  are built with `warningAsError` enabled, and `packages/grpc/lakefile.lean` and
+  are built with `warningAsError` enabled, and `packages/otlp/lakefile.lean` and
   `packages/journald/lakefile.lean` set `warningAsError` for the optional packages as well.
 
 Build the SDK package and run the test package from the repository root (the `nix develop`
@@ -118,16 +130,35 @@ cd test/api-consumer && nix develop ../.. -c lake build
 ```
 
 The optional packages build and test standalone from the repository root; the root gate does
-not require either of them. The journald package's `lake test` driver runs its encoder smoke
+not require either of them. The OTLP package's `lake test` driver runs the loopback
+`grpc-h2c-smoke` and `grpc-otlp-smoke` executables and then `otlp-suite`; its pin check
+verifies the manifest, README pin table, toolchain and removal of `packages/grpc` and
+`Otel.Grpc.Config`. The journald package's `lake test` driver runs its encoder smoke
 executable, its sink smoke executable and then the isolation check:
 
 ```bash
-cd packages/grpc && nix develop ../.. -c lake build
-cd packages/grpc && nix develop ../.. -c lake test
+cd packages/otlp && nix develop ../.. -c lake build
+cd packages/otlp && nix develop ../.. -c lake test
+nix develop -c python3 packages/otlp/tests/check_pins.py
 cd packages/journald && nix develop ../.. -c lake build
 cd packages/journald && nix develop ../.. -c lake test
 cd packages/journald && nix develop ../.. -c python3 tests/check_isolation.py
 ```
+
+The two final-application fixtures under `tests/apps/` build standalone and have offline
+contract scripts; the console/file fixture requires only the root package and the all-OTLP
+fixture requires the root package plus `packages/otlp`:
+
+```bash
+cd tests/apps/console-file && nix develop ../../.. -c lake build
+cd tests/apps/all-otlp && nix develop ../../.. -c lake build
+nix develop -c python3 tests/apps/scenarios/check_console_file.py
+nix develop -c python3 tests/apps/scenarios/check_all_otlp.py
+```
+
+The fixture contracts are in [tests/apps/apps.contract.md](tests/apps/apps.contract.md); the
+consolidated dependency rules, protocol/TLS behavior and gate table are in
+[docs/packages.md](docs/packages.md).
 
 ## Installation and consumer wiring
 
@@ -161,27 +192,20 @@ handles and `Otel.LeanIn`. This route does not provide `Otel.Install`, `Otel.Con
 `Otel.Resource`, `Otel.Otlp`, `Otel.Json`, `Otel.Export`, exporter implementations or
 `Otel.Testing`.
 
-### Full SDK consumers
+### Console/file-only final applications
 
-A consumer that installs telemetry, configures exporters or uses the test helpers depends on
-the root package, which declares the path dependency on the API package. The test package
-uses the following `lakefile.toml` requirement entries (adjust the `leanin-otel` path to point
-at this checkout):
+A final application that installs telemetry for console, flat-JSON or rotating JSONL file
+export depends only on the root package, which declares the path dependency on the API
+package. It links no HTTP, TLS, gRPC, protobuf or transport package:
 
 ```toml
 [[require]]
 name = "leanin-otel"
 path = ".."
-
-[[require]]
-name = "leanin"
-git = "https://github.com/scidonia/leanin"
-rev = "02b5feb520ee03e2a33eef7cb38591c84be6e70a"
 ```
 
-The root package requires pinned LeanIn itself; `test/` also declares the direct `leanin`
-requirement because its sources import `LeanIn.*` modules directly. In Lean source, import
-`Otel` for the API declarations plus the root modules you use explicitly:
+In Lean source, import `Otel` for the API declarations plus the root modules you use
+explicitly:
 
 ```lean
 import Otel
@@ -192,6 +216,62 @@ import Otel.Install
 `Otel.Global`, `Otel.Telemetry` and the provider modules (`Otel.Tracer.Provider`,
 `Otel.Log.Provider`, `Otel.Metrics.Provider`). Import `Otel.Testing` separately when using
 `InMemoryExporter` or `ManualClock`.
+
+`Options.otlpBackends` defaults to `[]`, so no OTLP backend is linked. If the environment
+requests `otlp` with a known protocol (`http/json`, `http/protobuf` or `grpc`), installation
+emits an `unlinkedProtocol` install warning naming the signal and protocol, adds no OTLP
+exporter for that signal, and still builds configured console, flat or file exporters. The
+tracked fixture [tests/apps/console-file](tests/apps/console-file/lakefile.toml) is an example
+of this wiring: it requires only `leanin-otel` at `../../..`, calls
+`Otel.Install.installFromEnvironment` with default options, emits one span and one log, and
+its materialized manifest contains only `leanin-otel`, `leanin-otel-api`, inherited `leanin`
+and inherited `leanin-core`. Its behavior and closure are pinned by the `APP1` contract in
+[tests/apps/apps.contract.md](tests/apps/apps.contract.md).
+
+The test package under `test/` also declares a direct pinned `leanin` requirement because its
+sources import `LeanIn.*` modules directly; an ordinary core-only application needs only the
+`leanin-otel` path requirement.
+
+### All-OTLP final applications
+
+A final application that wants OTLP export over `http/json`, `http/protobuf` or `grpc` depends
+on the root package and the optional combined OTLP package, and passes
+`Otel.Otlp.backends` to installation:
+
+```toml
+[[require]]
+name = "leanin-otel"
+path = ".."
+
+[[require]]
+name = "leanin-otel-otlp"
+path = "../packages/otlp"
+```
+
+```lean
+import Otel
+import Otel.Install
+import Otel.Otlp.Backends
+
+open Otel
+
+def main : IO Unit := do
+  let telemetry ← Otel.Install.installFromEnvironment
+    { otlpBackends := Otel.Otlp.backends }
+  let span ← telemetry.tracer.startSpan "all-otlp-app.span"
+  span.endSpan
+  telemetry.flush
+  telemetry.shutdown
+```
+
+`Otel.Otlp.backends` contains the HTTP backend advertising `http/json` and `http/protobuf` and
+the gRPC backend advertising `grpc`; one built binary selects among them through
+`OTEL_EXPORTER_OTLP_PROTOCOL`. Leaving `Options.otlpBackends` empty while requesting a known
+OTLP protocol produces an `unlinkedProtocol` warning and omits that OTLP exporter. The tracked
+fixture [tests/apps/all-otlp](tests/apps/all-otlp/lakefile.toml) requires those two path
+packages, imports only `Otel`, `Otel.Install` and `Otel.Otlp.Backends`, and is pinned by the
+`APP2` contract in [tests/apps/apps.contract.md](tests/apps/apps.contract.md). See
+[docs/packages.md](docs/packages.md) for the full wiring, protocol/TLS and gate guide.
 
 ## Installing telemetry
 
@@ -229,7 +309,6 @@ def installFromEnvironment (options : Options := {}) : IO Telemetry
 | Field | Type | Default |
 | --- | --- | --- |
 | `clock` | `Clock` | `Clock.system` |
-| `transport` | `Export.Transport.Transport` | `Export.Transport.defaultTransport` |
 | `consoleWrite` | `String → IO Unit` | `IO.println` |
 | `errorReporter` | `ErrorReporter` | `defaultErrorReporter` (one line on stderr) |
 | `newTraceId` | `IO TraceId` | `TraceId.random` |
@@ -241,15 +320,22 @@ def installFromEnvironment (options : Options := {}) : IO Telemetry
 | `stdoutWrite` | `String → IO Unit` | `IO.print` |
 | `stderrWrite` | `String → IO Unit` | `IO.eprint` |
 | `extraLogSinks` | `List LogSink` | `[]` |
+| `otlpBackends` | `List OtlpBackend` | `[]` |
 
-`Options.transport` defaults to `Export.Transport.defaultTransport`, an alias for
-`Otel.Export.Http.defaultTransport`, the released `sc-http-lean` v0.34.3 `transport-std`
-adapter. The default transport sends one HTTP/1.1 exchange per request over plain `http://` or
-`https://`, and verifies TLS for `https://` connections (server hostname and peer certificate
-against the platform trust store plus the optional PEM CA file from the signal's certificate
-variable). `Options.transport` and the `OtlpHttp` constructors' `transport` parameter remain
-the injectable seam: supply any `Otel.Export.Transport.Transport` implementation for other
-transport behavior.
+`Options.otlpBackends` is the transport-neutral OTLP backend seam (`Otel.Export.Backend`). It
+defaults to `[]`, so the core SDK links no OTLP backend and no HTTP, TLS, gRPC or protobuf
+package. An application that wants OTLP export passes `Otel.Otlp.backends` from the optional
+`leanin-otel-otlp` package. For each signal requesting `otlp`, installation selects the first
+backend in the list whose `protocols` contain the signal's resolved protocol, starts one
+session per selected backend per installation (shared across signals and OTLP log-sink paths),
+and shuts started sessions down once from `Telemetry.shutdown`. A known protocol with no
+linked backend emits `InstallWarning.unlinkedProtocol` and adds no OTLP exporter for that
+signal while configured console, flat or file exporters still build. The HTTP default
+transport (`Otel.Export.Http.defaultTransport`, aliased by
+`Otel.Export.Transport.defaultTransport`) and the injectable
+`Otel.Export.Http.Transport` seam live in `packages/otlp`; the `Otel.Export.OtlpHttp`
+constructors accept a custom `Transport` parameter, and `Otel.Install.Options` has no
+`transport` field.
 
 `Telemetry` (the SDK bundle `Otel.Install.Telemetry`, distinct from the API handle bundle
 `Otel.Telemetry`) has the fields `tracer : Tracer`, `logger : Logger`, `meter : Meter`,
@@ -272,15 +358,20 @@ an older bundle does not remove a newer installation and repeated shutdown is ha
 - `config (warning : Otel.Warning)` — a configuration warning preserved from parsing;
 - `sdkDisabled` — `OTEL_SDK_DISABLED=true`;
 - `noExporter (signals : List Signal)` — one grouped warning for all signals left inert;
-- `exporterRefused (signal : Signal) (error : ExportError)` — an exporter constructor refused
-  configuration;
-- `unsupportedProtocol (signal : Signal) (protocol : String)` — an OTLP exporter was requested
-  for an unsupported protocol.
+- `exporterRefused (signal : Signal) (error : ExportError)` — an exporter constructor or backend
+  session refused configuration;
+- `unsupportedProtocol (signal : Signal) (protocol : String)` — a signal requested `otlp` with
+  an unknown protocol value (message: `<signal>: unsupported protocol '<protocol>'; exporter
+  omitted`);
+- `unlinkedProtocol (signal : Signal) (protocol : String)` — a signal requested `otlp` with a
+  known protocol for which no backend in `Options.otlpBackends` advertises that protocol
+  (message: `<signal>: requested OTLP protocol '<protocol>' has no linked backend; exporter
+  omitted`).
 
 Warnings are returned in `Telemetry.warnings` and emitted once each through `Options.warn` in
 the same order: parse warnings first, then `sdkDisabled`, or per-signal
-`unsupportedProtocol`/`exporterRefused` in signal order, then one grouped `noExporter` warning
-for the inert signals. Within the logs signal, env-exporter construction warnings precede
+`unsupportedProtocol`/`unlinkedProtocol`/`exporterRefused` in signal order, then one grouped
+`noExporter` warning for the inert signals. Within the logs signal, env-exporter construction warnings precede
 warnings from programmatic `Config.logSinks` entries; disabled entries emit no warning. With
 `OTEL_SDK_DISABLED=true`, no exporters, queues or sinks are created and no `noExporter`
 warning is added.
@@ -322,6 +413,7 @@ for its lifetime.
 ```lean
 import Otel
 import Otel.Install
+import Otel.Otlp.Backends
 
 open Otel
 
@@ -330,7 +422,9 @@ def main : IO Unit := do
     [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318")
     , ("OTEL_SERVICE_NAME", "orders")
     ]
+  -- The OTLP backends come from the optional leanin-otel-otlp dependency.
   let bundle ← Otel.Install.installFromParseResult parsed
+    { otlpBackends := Otel.Otlp.backends }
 
   -- Explicit span handle: the parent is passed explicitly, and endSpan enqueues once.
   let span ← bundle.tracer.startSpan "handle-request" (kind := .server)
@@ -352,7 +446,9 @@ def main : IO Unit := do
 
 To read the process environment instead of an explicit list, call
 `Otel.Install.installFromEnvironment`. To supply a prebuilt resource, call
-`Otel.Install.installWithResource`.
+`Otel.Install.installWithResource`. Pass `{ otlpBackends := Otel.Otlp.backends }` (and depend
+on `packages/otlp`) whenever OTLP export is requested; without a linked backend a known OTLP
+protocol emits an `unlinkedProtocol` warning and no OTLP exporter is created.
 
 For LeanIn programs, `Otel.LeanIn` provides ambient `Task.Local` span combinators:
 
@@ -372,7 +468,7 @@ def handleOrders (bundle : Otel.Install.Telemetry) : LeanIn.Task.Async Unit :=
 
 ## Environment variables
 
-`Config.fromEnvironment` reads exactly the 38 variables listed below. `Config.parse` applies
+`Config.fromEnvironment` reads exactly the 50 variables listed below. `Config.parse` applies
 the same semantics to an explicit list. Most values are ASCII-whitespace-trimmed before use,
 and an empty (or whitespace-only) value is treated as unset except for `OTEL_FILE_PATH`
 (where empty means no file path and causes the file exporter to refuse). Invalid values
@@ -382,27 +478,39 @@ approximated.
 | Variable | Default | Semantics |
 | --- | --- | --- |
 | `OTEL_SDK_DISABLED` | `false` | Case-insensitive `true`/`false`; invalid nonempty value warns (`invalidBool`) and uses `false`. When true, installation creates no exporters or workers, returns inert handles, emits one `sdkDisabled` warning and no `noExporter` warning. |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/json` | Case-insensitive after trimming; `http/json` and `http/protobuf` are supported. Any other nonempty value (for example `grpc`) warns (`unsupportedProtocol`) with a message naming both supported protocols (`supported: http/json, http/protobuf`) and removes the `otlp` exporter from every signal that inherits it while non-OTLP exporters are preserved; no approximation or fallback occurs. |
-| `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | inherits generic | Signal-specific override of the OTLP protocol for traces; same values and warning behavior. |
-| `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL` | inherits generic | Signal-specific override of the OTLP protocol for logs. |
-| `OTEL_EXPORTER_OTLP_METRICS_PROTOCOL` | inherits generic | Signal-specific override of the OTLP protocol for metrics. |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/json` | Case-insensitive after trimming; `grpc`, `http/json` and `http/protobuf` are supported. Any other nonempty value warns (`unsupportedProtocol`) with a message naming all three supported protocols (`supported: grpc, http/json, http/protobuf`) and removes the `otlp` exporter from every signal that inherits it while non-OTLP exporters are preserved; no approximation or fallback occurs. |
+| `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | inherits generic | Signal-specific override of the OTLP protocol for traces; same values (`grpc`, `http/json`, `http/protobuf`) and warning behavior. |
+| `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL` | inherits generic | Signal-specific override of the OTLP protocol for logs; same values and warning behavior. |
+| `OTEL_EXPORTER_OTLP_METRICS_PROTOCOL` | inherits generic | Signal-specific override of the OTLP protocol for metrics; same values and warning behavior. |
 | `OTEL_EXPORTER_OTLP_HEADERS` | empty | Comma-separated `key=value` OTLP request headers. Keys and values are trimmed and percent-decoded; empty entries are skipped; malformed entries or empty decoded keys warn (`invalidHeader`) and are ignored; duplicate keys resolve to the last entry. |
 | `OTEL_EXPORTER_OTLP_TRACES_HEADERS` | inherits generic | Signal-specific trace headers merged over the generic headers (signal-specific keys override generic keys). |
 | `OTEL_EXPORTER_OTLP_LOGS_HEADERS` | inherits generic | Signal-specific log headers merged over the generic headers. |
 | `OTEL_EXPORTER_OTLP_METRICS_HEADERS` | inherits generic | Signal-specific metric headers merged over the generic headers. |
-| `OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | Generic OTLP request timeout in milliseconds (non-negative decimal integer; invalid warns `invalidDuration` and uses `10000`). Used as the per-request timeout for OTLP/HTTP; a positive value bounds the whole default-transport exchange (setup, connect/TLS, send and receive), and `0` disables the deadline. |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | Generic OTLP request timeout in milliseconds (non-negative decimal integer; invalid warns `invalidDuration` and uses `10000`). Used as the per-request timeout for OTLP exports: for the HTTP default transport a positive value bounds the whole exchange (setup, connect/TLS, send and receive), and for gRPC it bounds the unary call deadline; `0` disables the deadline. |
 | `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT` | inherits generic | Trace-specific timeout in milliseconds; invalid warns and uses the resolved generic timeout. `0` disables the deadline. |
 | `OTEL_EXPORTER_OTLP_LOGS_TIMEOUT` | inherits generic | Log-specific timeout in milliseconds; same parsing and fallback. `0` disables the deadline. |
 | `OTEL_EXPORTER_OTLP_METRICS_TIMEOUT` | inherits generic | Metric-specific timeout in milliseconds; same parsing and fallback. `0` disables the deadline. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Nonempty generic OTLP endpoint: enables OTLP for all three signals by default, with `/v1/traces`, `/v1/logs` and `/v1/metrics` appended after stripping trailing slashes from the base. Present-but-empty counts as unset. |
-| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | unset | Nonempty trace-specific endpoint, used exactly as written (no path appended) and overrides the generic endpoint for traces; enables traces only unless other signals are configured. Present-but-empty counts as unset. |
-| `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | unset | Nonempty log-specific endpoint, used exactly as written; overrides the generic endpoint for logs and enables logs only unless other signals are configured. |
-| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | unset | Nonempty metric-specific endpoint, used exactly as written; overrides the generic endpoint for metrics and enables metrics only unless other signals are configured. |
-| `OTEL_EXPORTER_OTLP_CERTIFICATE` | unset | Optional path to a PEM CA bundle added to the platform trust store for `https://` certificate verification. Trimmed; empty/whitespace counts as unset. Inherited by all three signals; no parse warning is emitted for a missing or unreadable path — a load/trust failure is reported at TLS setup/export. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Nonempty generic OTLP endpoint: for HTTP protocols (`http/json`, `http/protobuf`) enables OTLP for all three signals by default with `/v1/traces`, `/v1/logs` and `/v1/metrics` appended after stripping trailing slashes from the base; for `grpc` the generic endpoint is used with trailing slashes stripped and no path appended (and when no generic or signal-specific endpoint is set, `grpc` resolves to the default `http://localhost:4317` cleartext h2c endpoint). Present-but-empty counts as unset. With an HTTP protocol and no resolved endpoint, a requested `otlp` exporter is removed with a `missingOtlpEndpoint` warning. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | unset | Nonempty trace-specific endpoint, used exactly as written (no path appended) for every protocol and overrides the generic endpoint for traces; enables traces only unless other signals are configured. Present-but-empty counts as unset. |
+| `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | unset | Nonempty log-specific endpoint, used exactly as written (no path appended) for every protocol; overrides the generic endpoint for logs and enables logs only unless other signals are configured. |
+| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | unset | Nonempty metric-specific endpoint, used exactly as written (no path appended) for every protocol; overrides the generic endpoint for metrics and enables metrics only unless other signals are configured. |
+| `OTEL_EXPORTER_OTLP_CERTIFICATE` | unset | Optional path to a PEM CA bundle added to the platform trust store for `https://` certificate verification by both the HTTP default transport and the gRPC TLS transport. Trimmed; empty/whitespace counts as unset. Inherited by all three signals; no parse warning is emitted for a missing or unreadable path — a load/trust failure is reported at TLS setup/export. |
 | `OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE` | inherits generic | Signal-specific CA file path for traces; a nonempty trimmed value overrides the generic certificate, while empty/whitespace inherits it. Same trimming and no-warning semantics. |
 | `OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE` | inherits generic | Signal-specific CA file path for logs; nonempty overrides the generic certificate, empty/whitespace inherits it. Same trimming and no-warning semantics. |
 | `OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE` | inherits generic | Signal-specific CA file path for metrics; nonempty overrides the generic certificate, empty/whitespace inherits it. Same trimming and no-warning semantics. |
-| `OTEL_TRACES_EXPORTER` | endpoint-gated `otlp` / none | Comma-separated, case-insensitive exporter list for traces: `none`, `otlp`, `console`, `flat`, `file`. Empty/unset defaults to `[otlp]` when the resolved trace endpoint is set, otherwise no exporter. An explicit list overrides the endpoint-gated default. Unknown tokens warn (`unsupportedExporter`) and are ignored. Duplicates are collapsed preserving first order. `none` alone yields no exporter and no warning; `none` combined with other tokens warns (`conflictingExporterNone`) and yields no exporter. `otlp` requires a resolved endpoint and a supported protocol (`http/json` or `http/protobuf`); missing endpoint warns `missingOtlpEndpoint` and removes it; unsupported protocol removes `otlp` while preserving non-OTLP exporters. |
+| `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` | unset | Optional path to a PEM client certificate for mutual TLS on `https://` connections. Trimmed; empty/whitespace counts as unset. Inherited by all three signals; no parse warning for a missing or unreadable path. Honored by the gRPC transport together with `OTEL_EXPORTER_OTLP_CLIENT_KEY` (both must be set, otherwise configure refuses); ignored by the HTTP default transport. |
+| `OTEL_EXPORTER_OTLP_TRACES_CLIENT_CERTIFICATE` | inherits generic | Signal-specific client certificate path for traces; nonempty overrides the generic value, empty/whitespace inherits it. Same pairing and transport semantics as the generic variable. |
+| `OTEL_EXPORTER_OTLP_LOGS_CLIENT_CERTIFICATE` | inherits generic | Signal-specific client certificate path for logs; nonempty overrides the generic value, empty/whitespace inherits it. Same pairing and transport semantics. |
+| `OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE` | inherits generic | Signal-specific client certificate path for metrics; nonempty overrides the generic value, empty/whitespace inherits it. Same pairing and transport semantics. |
+| `OTEL_EXPORTER_OTLP_CLIENT_KEY` | unset | Optional path to the PEM client private key paired with `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` for mutual TLS on `https://` connections. Trimmed; empty/whitespace counts as unset. Inherited by all three signals; no parse warning for missing/unreadable paths. Honored by the gRPC TLS transport only when the client certificate is also set; ignored by the HTTP default transport. |
+| `OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY` | inherits generic | Signal-specific client private key path for traces; nonempty overrides the generic value, empty/whitespace inherits it. Same pairing and transport semantics. |
+| `OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY` | inherits generic | Signal-specific client private key path for logs; nonempty overrides the generic value, empty/whitespace inherits it. Same pairing and transport semantics. |
+| `OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY` | inherits generic | Signal-specific client private key path for metrics; nonempty overrides the generic value, empty/whitespace inherits it. Same pairing and transport semantics. |
+| `OTEL_EXPORTER_OTLP_TLS_SERVER_NAME` | unset | Optional TLS server name override for `https://` verification. Trimmed; empty/whitespace counts as unset. Inherited by all three signals; no parse warning. Honored by the gRPC TLS transport, which validates the name and refuses an invalid server name at configure time; the HTTP default transport does not honor this override (it verifies against the URL hostname). |
+| `OTEL_EXPORTER_OTLP_TRACES_TLS_SERVER_NAME` | inherits generic | Signal-specific TLS server name for traces; nonempty overrides the generic value, empty/whitespace inherits it. Same validation and transport semantics. |
+| `OTEL_EXPORTER_OTLP_LOGS_TLS_SERVER_NAME` | inherits generic | Signal-specific TLS server name for logs; nonempty overrides the generic value, empty/whitespace inherits it. Same validation and transport semantics. |
+| `OTEL_EXPORTER_OTLP_METRICS_TLS_SERVER_NAME` | inherits generic | Signal-specific TLS server name for metrics; nonempty overrides the generic value, empty/whitespace inherits it. Same validation and transport semantics. |
+| `OTEL_TRACES_EXPORTER` | endpoint-gated `otlp` / none | Comma-separated, case-insensitive exporter list for traces: `none`, `otlp`, `console`, `flat`, `file`. Empty/unset defaults to `[otlp]` when the resolved trace endpoint is set, otherwise no exporter. An explicit list overrides the endpoint-gated default. Unknown tokens warn (`unsupportedExporter`) and are ignored. Duplicates are collapsed preserving first order. `none` alone yields no exporter and no warning; `none` combined with other tokens warns (`conflictingExporterNone`) and yields no exporter. `otlp` requires a resolved endpoint and a known protocol (`http/json`, `http/protobuf` or `grpc`); missing endpoint warns `missingOtlpEndpoint` and removes it; an unsupported protocol removes `otlp` while preserving non-OTLP exporters; a known protocol with no linked backend in `Options.otlpBackends` is omitted at install with an `unlinkedProtocol` warning. |
 | `OTEL_LOGS_EXPORTER` | endpoint-gated `otlp` / none | Same exporter-list semantics for logs. |
 | `OTEL_METRICS_EXPORTER` | endpoint-gated `otlp` / none | Same exporter-list semantics for metrics. |
 | `OTEL_BSP_MAX_QUEUE_SIZE` | `2048` | Positive integer capacity of each signal's pending export queue and of each env-selected async log sink queue in multi-sink mode. Invalid (non-decimal or zero) warns (`invalidNumber`) and uses `2048`. When pending records reach the capacity, the newest record is dropped and `overflowDrops` is incremented. |
@@ -424,18 +532,26 @@ approximated.
 
 Installation builds exporters in the configured list order for each active signal:
 
-- `otlp` builds `Otel.Export.OtlpHttp.tracesExporter`/`logsExporter`/`metricsExporter` with
-  the configured endpoint, headers, timeout, certificate and `Options.transport`, with the
-  signal marked enabled. It requires an endpoint and a supported protocol (`http/json` or
-  `http/protobuf`). An `https://` endpoint uses verified TLS as described under
-  [Collector sidecar wiring](#collector-sidecar-wiring).
-  With `http/json` the body is the JSON OTLP payload and the default `Content-Type` is
-  `application/json`; with `http/protobuf` the body is proto3 wire bytes for
+- `otlp` selects the first backend in `Options.otlpBackends` whose `protocols` contain the
+  signal's resolved protocol and builds the signal exporter from that backend session with the
+  signal marked enabled. The backend session is started once per selected backend per
+  installation and shared across signals and OTLP log-sink paths. With `Otel.Otlp.backends`
+  from the optional package, `http/json` and `http/protobuf` use
+  `Otel.Export.OtlpHttp.tracesExporter`/`logsExporter`/`metricsExporter` with the configured
+  endpoint, headers, timeout and certificate (the CA file); `grpc` uses the shared
+  `GrpcLeanin` channel with the endpoint, headers, timeout and TLS fields validated by
+  `Otel.Grpc.Endpoint`. It requires a resolved endpoint and a known protocol (`http/json`,
+  `http/protobuf` or `grpc`). With `http/json` the body is the JSON OTLP payload and the
+  default `Content-Type` is `application/json`; with `http/protobuf` the body is proto3 wire
+  bytes for
   `ExportTraceServiceRequest`/`ExportLogsServiceRequest`/`ExportMetricsServiceRequest` and the
   default `Content-Type` is `application/x-protobuf`. A configured `Content-Type` (matched
   case-insensitively) is kept once and no default is added. If the protocol is unsupported,
-  installation emits `unsupportedProtocol` and omits it; if construction refuses (for example
-  missing endpoint), it emits `exporterRefused` and omits it.
+  installation emits `unsupportedProtocol` and omits it; if it is known but no linked backend
+  advertises it, installation emits `unlinkedProtocol` and omits it; if backend session start
+  or exporter construction refuses (for example a missing endpoint or invalid gRPC
+  endpoint/TLS field), it emits `exporterRefused` and omits it. An `https://` endpoint uses
+  verified TLS as described under [Collector sidecar wiring](#collector-sidecar-wiring).
 - `console` builds the console exporter with `config.console.format` (`pretty`, `otlp` or
   `flat`) and `Options.consoleWrite`. Empty batches write nothing; `otlp` writes one JSON
   payload line, `flat` writes one flat JSON row per record/point, and `pretty` writes one
@@ -481,16 +597,21 @@ The built-in sink constructors in `Otel.Log.Provider` return
   requires `config.console.format == .flat` and otherwise refuses with an `ExportError` whose
   `operation` is `"configure"`; an empty path, zero `maxSizeBytes` or zero `maxSegments` also
   refuses without filesystem activity. Its sink name is `"file"`.
-- `otlpSink` takes a `transport` (default `Otel.Export.Transport.defaultTransport`), requires
-  `config.console.format == .otlp` and otherwise refuses with a configure error, and calls
-  `Otel.Export.OtlpHttp.logsExporter` with a copy of `config` whose `logs.enabled` is set to
-  `true` (so only a missing endpoint or unsupported protocol refuses). Encoding follows
-  `config.logs.protocol`: `http/json` passes each `LogRecord` to `Otel.Otlp.encodeLogs` and
-  `http/protobuf` passes it to `Otel.Otlp.Protobuf.encodeLogs`. A `Content-Type` configured in
-  `config.logs.headers` (matched case-insensitively) is kept, otherwise the default is
-  `application/json` for `http/json` and `application/x-protobuf` for `http/protobuf`. Both
-  preserve the OTLP envelope, typed bodies, ordered and duplicate attributes, timestamps,
-  severity, span context, resource and scope. Its sink name is `"otlp"`.
+- `otlpSinkWithExporter` requires `config.console.format == .otlp` and otherwise refuses with
+  a configure error, and takes a `makeExporter : Config → IO (Except ExportError LogExporter)`
+  callback invoked with a copy of `config` whose `logs.enabled` is set to `true` (so only a
+  missing endpoint or unsupported protocol refuses). Installation supplies a callback over the
+  selected backend session from `Options.otlpBackends`; an unknown protocol produces an
+  `unsupportedProtocol` warning, a known protocol with no linked backend produces an
+  `unlinkedProtocol` warning, and a backend/exporter refusal produces `exporterRefused`, each
+  omitting the sink. With `Otel.Otlp.backends`, `http/json` passes each `LogRecord` to
+  `Otel.Otlp.encodeLogs` and `http/protobuf` passes it to `Otel.Otlp.Protobuf.encodeLogs`; a
+  `Content-Type` configured in `config.logs.headers` (matched case-insensitively) is kept,
+  otherwise the default is `application/json` for `http/json` and `application/x-protobuf` for
+  `http/protobuf`; `grpc` encodes with `Otel.Otlp.Protobuf.encodeLogs` over the shared channel
+  with the configured metadata headers. The OTLP paths preserve the OTLP envelope, typed
+  bodies, ordered and duplicate attributes, timestamps, severity, span context, resource and
+  scope. Its sink name is `"otlp"`.
 
 Every built-in constructor checks `enabled` before format validation or exporter
 construction: `enabled := false` returns `LogSink.disabled name minSeverityNumber` (an inert
@@ -517,11 +638,12 @@ In the multi-sink path the logger's sinks are, in order:
    OTLP). A file entry with an empty `path` uses `config.file`; an OTLP entry with no or empty
    endpoint uses `config.logs` with logs enabled, otherwise the entry's own `otlp` signal is
    used with logs enabled. Programmatic stdout/stderr entries write through
-   `Options.stdoutWrite`/`Options.stderrWrite`; the OTLP entry uses `Options.transport`. An
-   enabled entry that refuses, or whose OTLP protocol is unsupported, emits
-   `exporterRefused`/`unsupportedProtocol` and is omitted; a disabled entry becomes a
-   `LogSink.disabled` handle with severity `minSeverity.number` that remains in the sink list
-   without validation, I/O or a worker;
+   `Options.stdoutWrite`/`Options.stderrWrite`; the OTLP entry uses the selected OTLP backend
+   session from `Options.otlpBackends` through `otlpSinkWithExporter`. An enabled entry that
+   refuses emits `exporterRefused`, an unknown OTLP protocol emits `unsupportedProtocol`, and
+   a known protocol with no linked backend emits `unlinkedProtocol`, each omitting the entry;
+   a disabled entry becomes a `LogSink.disabled` handle with severity `minSeverity.number`
+   that remains in the sink list without validation, I/O or a worker;
 3. `Options.extraLogSinks` appended verbatim in the supplied order, with their names and
    reporters unchanged.
 
@@ -536,14 +658,20 @@ inert but `Logger.sinkStats` lists them). Sinks constructed by installation brid
 ## Collector sidecar wiring
 
 The primary deployment is an OpenTelemetry Collector sidecar. Configure the sidecar's OTLP
-HTTP receiver (typically listening on port `4318` for HTTP) and include traces, logs and
-metrics pipelines fed from that receiver. The SDK sends OTLP over HTTP/1.1 using either
-`http/json` (default) or `http/protobuf`:
+receivers (typically port `4318` for HTTP and port `4317` for gRPC) and include traces, logs
+and metrics pipelines fed from them. A signal's wire protocol is selected by
+`OTEL_EXPORTER_OTLP_PROTOCOL` (default `http/json`, or `http/protobuf` / `grpc`), with
+per-signal overrides. An all-OTLP application must link `leanin-otel-otlp` and pass
+`Options.otlpBackends := Otel.Otlp.backends`; the core SDK alone has no OTLP backend.
+
+### OTLP over HTTP (`http/json` and `http/protobuf`)
 
 - method `POST`;
 - URLs `http://localhost:4318/v1/traces`, `http://localhost:4318/v1/logs` and
   `http://localhost:4318/v1/metrics` when `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`;
-  a signal-specific endpoint is used exactly as written;
+  HTTP protocols have no default endpoint, so an `otlp` request without a resolved endpoint is
+  removed with a `missingOtlpEndpoint` parse warning; a signal-specific endpoint is used
+  exactly as written;
 - body: for `http/json`, a JSON OTLP payload (`resourceSpans`/`scopeSpans`/`spans`,
   `resourceLogs`/`scopeLogs`/`logRecords`, `resourceMetrics`/`scopeMetrics`/`metrics`); for
   `http/protobuf`, the proto3 wire-format bytes of `ExportTraceServiceRequest`,
@@ -562,14 +690,14 @@ A `2xx` response (`200 ≤ status < 300`) is accepted. Any other HTTP status is 
 export failure with the status code and a response body truncated to at most 512 UTF-8 bytes.
 There is no automatic SDK retry; failed batches are reported through `Options.errorReporter`.
 
-The default transport (`Otel.Export.Transport.defaultTransport`, an alias for
-`Otel.Export.Http.defaultTransport`) is an adapter over the released `sc-http-lean` v0.34.3
-`transport-std` package. It accepts `http://` and `https://` URLs and sends one HTTP/1.1
-exchange per request over a one-shot connection with no ALPN offer (no HTTP/2 negotiation).
-Each request head is rendered as `METHOD /path HTTP/1.1` (query preserved), a generated `Host`
-header derived from the URL authority, the configured headers in order, a generated
-`Content-Length` equal to the UTF-8 body byte count when the body or method requires one
-(always for `POST`), and `Connection: close`. Managed framing
+The HTTP default transport (`Otel.Export.Http.defaultTransport`, aliased as
+`Otel.Export.Transport.defaultTransport` in `packages/otlp`) is an adapter over the released
+`sc-http-lean` v0.34.3 `transport-std` package. It accepts `http://` and `https://` URLs and
+sends one HTTP/1.1 exchange per request over a one-shot connection with no ALPN offer (no
+HTTP/2 negotiation). Each request head is rendered as `METHOD /path HTTP/1.1` (query
+preserved), a generated `Host` header derived from the URL authority, the configured headers
+in order, a generated `Content-Length` equal to the UTF-8 body byte count when the body or
+method requires one (always for `POST`), and `Connection: close`. Managed framing
 headers (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`) are validated by the
 adapter rather than copied through: a supplied `Host` or `Content-Length` must match the URL
 authority or body byte count, a supplied `Connection` is not copied through, and a supplied
@@ -578,11 +706,38 @@ authority or body byte count, a supplied `Connection` is not copied through, and
 certificate are verified against the platform trust store plus the optional PEM CA file from
 `HttpRequest.tlsCaFile`, populated from the signal's certificate variable; verification is
 never disabled, and a hostname mismatch or untrusted certificate is reported as a transport
-error. A malformed URL, method or header is rejected as a structured transport error before
-any exchange. There is no automatic retry, connection pooling, redirect following, proxy
-configuration, client-certificate/mTLS configuration, or HTTP/3 or HTTP/2 negotiation; supply
-a custom `Otel.Export.Transport.Transport` through `Options.transport` for other transport
-needs.
+error. Client certificate/key variables and the TLS server name override are not honored by
+this HTTP default transport. A malformed URL, method or header is rejected as a structured
+transport error before any exchange. There is no automatic retry, connection pooling, redirect
+following, proxy configuration, client-certificate/mTLS configuration, or HTTP/3 or HTTP/2
+negotiation; pass a custom `Otel.Export.Http.Transport` to the `Otel.Export.OtlpHttp`
+constructors for other transport needs.
+
+### OTLP over gRPC (`grpc`)
+
+The gRPC backend in `packages/otlp` starts one `Otel.Grpc.Client` per backend session, owning
+one `GrpcLeanin` channel shared by all three signal exporters and any OTLP log sink built from
+the session; session shutdown closes that client once and `Otel.Grpc.Client.close` is
+idempotent.
+
+- Endpoint: when neither a generic nor a signal-specific endpoint is set, `grpc` resolves to
+  the default `http://localhost:4317` (cleartext h2c). A generic endpoint is used with
+  trailing slashes stripped and no signal path appended; a signal-specific endpoint is used
+  exactly as written. The endpoint scheme selects transport security: `http://` is cleartext
+  h2c and `https://` is TLS. The default port is `4317`; the host must be nonempty, the path
+  must be empty or `/`, and query, fragment and userinfo are refused. Validation uses the
+  shared `Otel.Config` strings; invalid endpoints and TLS fields are configure refusals
+  (`operation = "configure"`).
+- Requests use the OTLP gRPC paths
+  `/opentelemetry.proto.collector.trace.v1.TraceService/Export`,
+  `/opentelemetry.proto.collector.logs.v1.LogsService/Export` and
+  `/opentelemetry.proto.collector.metrics.v1.MetricsService/Export` with
+  `Otel.Otlp.Protobuf` payloads and configured metadata headers; the per-request timeout is
+  the signal's resolved `OTEL_EXPORTER_OTLP*_TIMEOUT` as the unary call deadline.
+- TLS: `https://` honors `OTEL_EXPORTER_OTLP_CERTIFICATE` (CA file), the client certificate/key
+  pair (`OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` and `OTEL_EXPORTER_OTLP_CLIENT_KEY`, which
+  must be set together) and the validated `OTEL_EXPORTER_OTLP_TLS_SERVER_NAME` override, with
+  per-signal overrides. Cleartext `http://` uses no TLS configuration.
 
 ## Export semantics
 
@@ -620,9 +775,10 @@ The worker exports a batch of at most the sink or queue batch size when the batc
 reached, when the schedule delay expires (`OTEL_BSP_SCHEDULE_DELAY` for signal queues and
 env-selected sinks; `delivery.batchDelayMillis` for programmatic sinks, evaluated against the
 sink clock), when the delay is `0`, or when `flush`/`shutdown` is requested. Batches are
-sent as one exporter call; an OTLP exporter sends one `POST` per batch (including an empty
-batch only if an exporter is invoked directly with `[]`; queue workers only export nonempty
-batches). Console and file exporters write nothing for an empty batch.
+sent as one exporter call; an OTLP exporter sends one request per batch (an HTTP `POST` for
+`http/json`/`http/protobuf`, or a unary gRPC call for `grpc`; including an empty batch only if
+an exporter is invoked directly with `[]`; queue workers only export nonempty batches).
+Console and file exporters write nothing for an empty batch.
 
 ### Flush and shutdown
 
@@ -644,7 +800,8 @@ Exporter failures return an `ExportError` with `operation`, `message`, `details`
 `Signal` and `ExportError` through `Options.errorReporter` (default: one line on stderr with
 signal, operation, message, details and status when present). Failed batches are counted in
 `failedBatches`/`failedRecords` and are not retried automatically. Transport errors from the
-default transport carry `operation = "transport"` and `status = none`; `Otel.Export.OtlpHttp`
+OTLP package's HTTP default transport carry `operation = "transport"` and `status = none`;
+`Otel.Export.OtlpHttp`
 reports them with `operation = "export"` while preserving message, details and status. The
 adapter maps each failure class to a structured error: unsupported scheme, malformed URL,
 invalid method or header, name resolution failure, connect failure, send failure, receive
@@ -935,22 +1092,26 @@ attributes `[]`).
 
 ## Limits
 
-- **Protocol (root SDK):** OTLP over HTTP/1.1 supports both `http/json` (default) and
-  `http/protobuf` (proto3 wire format for traces, logs and metrics), over `http://` or
-  `https://`. Root `Otel.Config` and `Otel.Install` support only those HTTP protocols;
-  OTLP/gRPC is not part of the root SDK, and the root protobuf encoder is pure Lean with no
-  gRPC or TLS dependency. The optional `packages/grpc` package provides OTLP/gRPC exporters
-  for traces, logs and metrics with cleartext h2c and TLS configuration (see
-  [packages/grpc/README.md](packages/grpc/README.md)); the root packages do not depend on it.
-  An unsupported protocol value produces a warning and omits the affected OTLP exporter
-  rather than approximating it.
-- **Default transport:** `http://` and `https://` through the `sc-http-lean` `transport-std`
-  adapter, HTTP/1.1 only (no ALPN offer or HTTP/2 negotiation). HTTPS verifies the server
-  hostname and peer certificate against the platform trust store plus the optional PEM CA
-  file from the certificate variables (`OTEL_EXPORTER_OTLP_CERTIFICATE` or the signal-specific
-  override). There is no connection pooling, redirect following, proxy configuration,
-  client-certificate/mTLS configuration, or dedicated authentication handling; other transport
-  needs require an injected `Otel.Export.Transport.Transport` through `Options.transport`.
+- **Protocol:** the root SDK is network-free and links no HTTP, TLS, gRPC, protobuf or
+  transport package; its `Otel.Install` selects OTLP exporters from
+  `Options.otlpBackends` (empty by default). The optional `packages/otlp` package provides
+  all three OTLP protocols: `http/json` (default) and `http/protobuf` over HTTP/1.1 on
+  `http://` or `https://`, plus `grpc` over cleartext h2c (`http://`) or TLS (`https://`) on
+  one reused `GrpcLeanin` channel, with default gRPC endpoint `http://localhost:4317` and
+  default port `4317`. An all-OTLP application passes `Otel.Otlp.backends`. An unsupported
+  protocol value produces an `unsupportedProtocol` warning and omits the affected OTLP
+  exporter; a known protocol with no linked backend produces an `unlinkedProtocol` warning
+  and omits it rather than approximating it. See [packages/otlp/README.md](packages/otlp/README.md).
+- **Default HTTP transport:** `http://` and `https://` through the `packages/otlp` adapter
+  over the released `sc-http-lean` `transport-std` package, HTTP/1.1 only (no ALPN offer or
+  HTTP/2 negotiation). HTTPS verifies the server hostname and peer certificate against the
+  platform trust store plus the optional PEM CA file from the certificate variables
+  (`OTEL_EXPORTER_OTLP_CERTIFICATE` or the signal-specific override); the HTTP default
+  transport does not honor client certificate/key variables or the TLS server name override.
+  The gRPC TLS transport honors the CA file, the client certificate/key pair and the validated
+  server name override. There is no connection pooling, redirect following, proxy
+  configuration or dedicated authentication handling; other HTTP transport needs require a
+  custom `Otel.Export.Http.Transport` passed to the `Otel.Export.OtlpHttp` constructors.
   Transport failures and HTTP status handling follow the transport contract described above.
 - **No automatic retry:** failed export batches are reported once and counted; they are not
   retried automatically.
@@ -965,28 +1126,29 @@ attributes `[]`).
   path are not coordinated and may race on rotation. A single line larger than
   `OTEL_FILE_MAX_SIZE_BYTES` is written whole, never split.
 - **Timeouts:** `OTEL_EXPORTER_OTLP_TIMEOUT` and signal-specific overrides bound the whole
-  default-transport exchange, including setup, connect/TLS, send and receive (`0` disables
-  the deadline); `OTEL_BSP_EXPORT_TIMEOUT` and `OTEL_METRIC_EXPORT_TIMEOUT` are parsed and
-  stored but not enforced on queue exports in this version.
+  HTTP default-transport exchange, including setup, connect/TLS, send and receive, and bound
+  each gRPC unary call's deadline (`0` disables the deadline); `OTEL_BSP_EXPORT_TIMEOUT` and
+  `OTEL_METRIC_EXPORT_TIMEOUT` are parsed and stored but not enforced on queue exports in
+  this version.
 - **Ambient capture:** plain `Task.Async` has no failure channel; error status/exception
   recording covers typed `.error` results in `Task.EAsync`, synchronous `IO.Error` raises
   escaping the wrapper step, and the service handler's completion/failure callbacks.
-- **Tests:** tests are deterministic and use fake transports, in-memory sinks, writer
-  callbacks, temporary directories cleaned by the test, `ManualClock` and loopback
-  `127.0.0.1` HTTP and TLS collector fixtures with committed test certificates; they never
-  contact an external network or rely on external filesystem state.
+- **Tests:** tests are deterministic and use fake `Transport`/`OtlpBackend` seams, in-memory
+  sinks, writer callbacks, temporary directories cleaned by the test, `ManualClock` and
+  loopback `127.0.0.1` HTTP, TLS and gRPC peer fixtures with committed test certificates; they
+  never contact an external network or rely on external filesystem state.
 
 ## Tests
 
 The root package has no test executable of its own: `lake test` in the repository root
 invokes the separate Lake package under `test/` (`name = "otelTest"`, `testDriver = "test"`,
 `precompileImports = true`, `warningAsError = true`), with a path dependency on the root
-package and a pinned LeanIn requirement. The test manifest also contains the inherited
-`leanin-otel-api`, `http`, `«transport-std»` and `sc_tls` packages, and the test executable
-links OpenSSL (`-lssl`, `-lcrypto`). The test executable root is `OtelTest`, which registers suites
-in `test/OtelTest.lean`: `foundation`, `conventions`, `export`, `testing`, `otlp`, `config`,
-`resource`, `log`, `trace`, `metrics`, `otlphttp`, `console`, `file`, `leanin`, `install`,
-`global`, `collector`, `e2e`, `apiPackage`, `apiSurface`, `dependency` and `observer`.
+package and a pinned LeanIn requirement. The test manifest contains only `leanin-otel`,
+inherited `leanin-otel-api`, inherited `leanin` and inherited `leanin-core`, and the test
+package links no OpenSSL libraries. The test executable root is `OtelTest`, which registers
+suites in `test/OtelTest.lean`: `foundation`, `conventions`, `export`, `testing`, `otlp`,
+`config`, `resource`, `log`, `trace`, `metrics`, `console`, `file`, `leanin`, `install`,
+`backend`, `global`, `apiPackage`, `apiSurface`, `dependency` and `observer`.
 
 - `test/OtelTest/Foundation.lean` audits the root, test and API manifests (pinned LeanIn,
   inherited `leanin-core`) and production import rules across both packages.
@@ -1013,64 +1175,65 @@ in `test/OtelTest.lean`: `foundation`, `conventions`, `export`, `testing`, `otlp
   fixture is a separate Lake package, built with
   `cd test/api-consumer && nix develop ../.. -c lake build`, and is not part of the `test/`
   executable.
-- `test/OtelTest/Otlp.lean` checks JSON rendering and the OTLP/JSON encoder goldens, and
-  checks `Otel.Otlp.Protobuf.encodeTraces`/`encodeLogs`/`encodeMetrics` against an
-  independent test-side protobuf wire decoder for traces, logs and sum/gauge/histogram
-  metrics, including grouping, packed fields, oneof/optional-field presence, zero-byte empty
-  input and the protobuf module's `Otel.Data`-only import.
+- `test/OtelTest/Otlp.lean` checks JSON rendering and the OTLP/JSON encoder goldens for
+  traces, logs and metrics; the protobuf encoder oracle moved to
+  `packages/otlp/tests/OtelTest/Protobuf.lean` with the pure proto3 encoders.
 - `test/OtelTest/Config.lean` covers environment parsing and warnings, including acceptance
-  of `http/json` and `http/protobuf` (generic, trimmed/case-insensitive and signal-specific
-  overrides), the unsupported-protocol warning naming both supported protocols, and
-  removal of `otlp` while preserving non-OTLP exporters.
-- `test/OtelTest/OtlpHttp.lean` drives the OTLP/HTTP exporters with a recording transport and
-  binary-safe loopback HTTP/1.1 collectors, checking JSON and protobuf request URLs, semantic
-  request-head assertions (request line, `Host`, `Content-Type`, `Content-Length` matching
-  UTF-8 body bytes, configured headers and handled values), configuration refusals, adapter
-  error mapping (malformed URLs, unsupported schemes, invalid headers, connection and timeout
-  failures), exact body bytes (including zero-byte empty protobuf batches), protobuf bodies
-  decoded by an independent protobuf wire decoder for all three signals, certificate
-  configuration precedence, and loopback TLS rows: CA-trusted export to `https://localhost`,
-  hostname-mismatch refusal with a trusted control, stalled-peer timeout, and non-2xx status
-  over TLS.
+  of `http/json`, `http/protobuf` and `grpc` (generic, trimmed/case-insensitive and
+  signal-specific overrides), the unsupported-protocol warning naming all three supported
+  protocols, generic and per-signal TLS field inheritance, gRPC default-endpoint resolution,
+  and removal of `otlp` while preserving non-OTLP exporters.
 - `test/OtelTest/Install.lean` drives `Otel.Install` deterministically with parsed environment
-  lists, a recording `Transport` fake, a `consoleWrite` sink, a `ManualClock`, fixed
-  trace/span id draws and captured warnings/failures. It covers bundle composition, disabled
-  mode, empty endpoints, signal-specific and generic endpoint enablement, unsupported
-  protocols, explicit exporter lists (including flat and refused file), resource attributes,
-  flush and shutdown, and post-shutdown rejection. It also covers env-selected and
-  programmatic sink coexistence, disabled/invalid `Config.logSinks` entries,
-  `Options.extraLogSinks`, failure bridging to `Options.errorReporter`, sink stats/drops,
-  `Telemetry.flush`/`shutdown` drain and idempotence, programmatic OTLP `http/protobuf` sinks,
-  and legacy single-queue preservation.
+  lists, a `consoleWrite` sink, a `ManualClock`, fixed trace/span id draws and captured
+  warnings/failures. It covers bundle composition, disabled mode, empty endpoints,
+  signal-specific and generic endpoint enablement, unsupported protocols, explicit exporter
+  lists (including flat and refused file), resource attributes, flush and shutdown, and
+  post-shutdown rejection. It also covers default no-backend installation (unlinked OTLP
+  warnings while console and file signals stay active), env-selected and programmatic sink
+  coexistence, disabled/invalid `Config.logSinks` entries, `Options.extraLogSinks`, failure
+  bridging to `Options.errorReporter`, sink stats/drops, `Telemetry.flush`/`shutdown` drain
+  and idempotence, and legacy single-queue preservation.
 - `test/OtelTest/Log.lean` adds multi-sink logger coverage: sink creation, disabled handling,
   per-sink threshold pre-filtering before clock reads, fan-out with failure isolation and
   reporting, async/direct delivery, drop and lifecycle stats, `Logger.logSync`/`fatal`,
   `flush`/`shutdown` and dynamic sink resolution. `test/OtelTest/Console.lean` covers the
-  built-in stdout/stderr/OTLP sinks (formats, thresholds, refusals, disabled no-work and
-  lossless OTLP payloads), and `test/OtelTest/File.lean` covers the built-in rotating file
-  sink (rotation, refusals, disabled no-work and export failure).
+  console exporter formats (including the `otlp` format and flat rows), the built-in
+  stdout/stderr sinks, disabled no-work and sink failure isolation, and `test/OtelTest/File.lean`
+  covers the built-in rotating file sink (rotation, refusals, disabled no-work and export
+  failure).
 - `test/OtelTest/Global.lean` covers the global telemetry slot and dynamic handles: late-bound
   resolution, explicit handle precedence over the slot, the metrics creation-before-install
   contract, and zero clock reads, formatting and enqueue on disabled dynamic and inert paths.
-- `test/OtelTest/Collector.lean` starts a loopback HTTP/1.1 collector fixture on
-  `127.0.0.1:0`, uses `Otel.Install` with `defaultTransport`, captures `POST` requests and
-  checks the three signal paths, semantic request-head fields (request line, `Host`,
-  `Content-Type`, `Content-Length`), bodies and bounded teardown.
-- `tests/http/` holds standalone offline checks and loopback TLS fixtures: `check_pins.py`
-  verifies the dependency pins, materialized root/test manifests, test OpenSSL link arguments,
-  API manifest and import-closure boundary, and acyclic package graph; `check_transport_structure.py`
-  verifies that `Otel/Export/Transport.lean` carries only seam aliases with no hand-written
-  wire client, the adapter modules and defaults, and the API import closure; `tls_collector.py`
-  is the loopback TLS collector fixture (modes `ok`, `status503`, `stall`) using the committed
-  certificates under `tests/http/certs/`; and `scenarios/tls_loopback.lean` drives the loopback
-  TLS export scenarios. All peers bind loopback addresses and fixtures use temporary files.
+- `test/OtelTest/Backend.lean` drives `Otel.Install` backend selection with fake
+  `OtlpBackend` entries passed through `Options.otlpBackends`: first-match protocol selection,
+  one shared session per selected backend across signals, `unlinkedProtocol` for known
+  protocols with no linked backend, backend-driven OTLP log sinks and session shutdown.
+- `tests/http/` holds standalone offline checks and loopback TLS fixtures used by the optional
+  package and application contracts: `check_pins.py` verifies the root/API/test closures,
+  the `packages/otlp` pins and README pin table, the absence of `packages/grpc` and
+  `Otel.Grpc.Config`, and the acyclic package graph; `check_transport_structure.py` verifies
+  that the moved transport seam and adapter modules live under `packages/otlp`, root modules
+  import no transport module, and the API import closure is clean; `tls_collector.py` is the
+  loopback TLS collector fixture (modes `ok`, `status503`, `stall`) using the committed
+  certificates under `tests/http/certs/`; and `scenarios/tls_loopback.lean` drives the
+  loopback TLS export scenarios against the `packages/otlp` build tree. All peers bind
+  loopback addresses and fixtures use temporary files.
 - The pinned HTTP adapter checks and scenarios are documented in `tests/http.contract.md`.
-- `test/OtelTest/E2E.lean` drives a LeanIn `Task.Async` program through
-  `Otel.LeanIn.inSpan` and `Otel.LeanIn.activeSpanContext` over an installed bundle and
-  loopback collector, parsing the OTLP JSON payloads to check span, correlated log and metric
-  content: resource attributes, scope name/version, lowercase hex ids, decimal JSON strings
-  for int64 fields, cumulative aggregation temporality, monotonic flag and the exact metric
-  value.
+- The migrated package suite lives under `packages/otlp/tests/`: `OtelTest.OtlpHttp`,
+  `OtelTest.Collector`, `OtelTest.E2E`, `OtelTest.Backend`, `OtelTest.Install`,
+  `OtelTest.Console` and `OtelTest.Protobuf` are run by `otlp-suite`, preceded by the
+  `grpc-h2c-smoke` and `grpc-otlp-smoke` loopback executables. They cover the HTTP JSON and
+  protobuf exporters with recording transports and loopback HTTP/TLS collectors, the gRPC
+  smoke and backend routing, programmatic OTLP log sinks, protobuf wire goldens with an
+  independent decoder, and the E2E OTLP JSON payload checks. See
+  [packages/otlp/README.md](packages/otlp/README.md) and
+  [packages/otlp/tests/otlp.contract.md](packages/otlp/tests/otlp.contract.md).
+- The application fixtures under `tests/apps/` are separate Lake packages: `console-file`
+  requires only the root SDK and `all-otlp` requires the root SDK plus `packages/otlp`. Their
+  offline contract scripts `tests/apps/scenarios/check_console_file.py` and
+  `tests/apps/scenarios/check_all_otlp.py` verify layout, source boundaries, manifest
+  closures, loopback exports and protocol/TLS behavior; the contracts are in
+  [tests/apps/apps.contract.md](tests/apps/apps.contract.md).
 - The LeanIn suites under `test/OtelTest/LeanIn.lean` and `test/OtelTest/LeanIn/` exercise
   context conversion, active-local precedence, propagation, async/easync/pinned combinators,
   inert tracer/provider behavior and service handler seeding.
@@ -1082,6 +1245,7 @@ nix develop -c lake build
 nix develop -c lake test
 ```
 
-The optional packages (`packages/grpc`, `packages/journald`) have their own tests and are not
+The optional packages (`packages/otlp`, `packages/journald`) have their own tests and are not
 part of the root gate; their standalone build and test commands are under
-[Requirements and build](#requirements-and-build).
+[Requirements and build](#requirements-and-build). The application fixture builds and
+contract scripts are listed there and in [docs/packages.md](docs/packages.md).
