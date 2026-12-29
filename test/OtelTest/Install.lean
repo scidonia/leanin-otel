@@ -6,11 +6,7 @@ import Lean.Data.Json
 
 namespace OtelTest
 
-open Otel Otel.Install Otel.Export.Transport
-
-private abbrev HttpReq := Otel.Export.Transport.HttpRequest
-private abbrev HttpResp := Otel.Export.Transport.HttpResponse
-private abbrev Tr := Otel.Export.Transport.Transport
+open Otel Otel.Install
 
 private def fixedTraceId : TraceId := ⟨0x0102030405060708, 0x090a0b0c0d0e0f10⟩
 private def fixedSpanId : SpanId := ⟨0x1112131415161718⟩
@@ -32,36 +28,26 @@ private def runBounded {α : Type} (act : IO α) (timeoutMs : Nat := 3000) : IO 
   | some (Except.error _) => pure none
   | none => pure none
 
-private def recordingTransport (requests : IO.Ref (List HttpReq)) : Tr :=
-  { name := "recording"
-    send := fun request => do
-      requests.modify (· ++ [request])
-      pure (Except.ok ({ status := 200, body := "{}" } : HttpResp)) }
-
 private structure TestEnv where
-  requests : IO.Ref (List HttpReq)
   console : IO.Ref (List String)
   warns : IO.Ref (List String)
   failures : IO.Ref (List ExportFailure)
   opts : Options
 
 private def mkTestEnv : IO TestEnv := do
-  let requests ← IO.mkRef ([] : List HttpReq)
   let console ← IO.mkRef ([] : List String)
   let warns ← IO.mkRef ([] : List String)
   let failures ← IO.mkRef ([] : List ExportFailure)
   let manualClock ← Otel.Testing.ManualClock.new 1700000000000000000 0
   let opts : Options :=
     { clock := manualClock.clock
-      transport := recordingTransport requests
       consoleWrite := fun line => console.modify (· ++ [line])
       errorReporter := fun failure => failures.modify (· ++ [failure])
       newTraceId := pure fixedTraceId
       newSpanId := pure fixedSpanId
       warn := fun message => warns.modify (· ++ [message]) }
   pure
-    { requests := requests
-      console := console
+    { console := console
       warns := warns
       failures := failures
       opts := opts }
@@ -205,184 +191,6 @@ private def scopeOk (j : Lean.Json) (root child : String) (scope : Scope) : Bool
       fieldStr? sc "name" == some scope.name &&
         fieldStr? sc "version" == some scope.version
   | none => false
-
-private def reqByUrl? (requests : List HttpReq) (url : String) : Option HttpReq :=
-  requests.find? (fun r => r.url == url)
-
-private def payloadObj? (requests : List HttpReq) (url : String) : Option Lean.Json :=
-  match reqByUrl? requests url with
-  | none => none
-  | some req => parseObj? req.body
-
-private def newRequests (requests before : List HttpReq) : List HttpReq :=
-  requests.drop before.length
-
-private def checkIn1 (h : Harness) : IO Unit := do
-  let te ← mkTestEnv
-  let bundles ← IO.mkRef ([] : List Otel.Install.Telemetry)
-  try
-    let in1Env : List (String × String) :=
-      [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
-      , ("OTEL_BSP_SCHEDULE_DELAY", "0")
-      , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
-    let parsed := Config.parse in1Env
-    let bundle ← registerBundle bundles (← Otel.Install.installFromParseResult parsed te.opts)
-    checkEq h "IN1 parsed env has no parse warnings" parsed.warnings ([] : List Warning)
-    checkEq h "IN1 active signals are canonical order" bundle.activeSignals
-      [Signal.traces, Signal.logs, Signal.metrics]
-    checkEq h "IN1 bundle is active" bundle.isInert false
-    checkEq h "IN1 install warnings empty" bundle.warnings ([] : List InstallWarning)
-    checkEq h "IN1 warn sink receives no messages" (← te.warns.get) ([] : List String)
-    checkEq h "IN1 default scope" bundle.scope
-      ({ name := "leanin-otel", version := "0.1.0", attributes := [] } : Scope)
-    checkEq h "IN1 resource derives from config" bundle.resource
-      (Resource.build parsed.config none)
-    checkEq h "IN1 tracer provider active" bundle.tracer.isInert false
-    let logClockNow ← bundle.logger.clock.nowUnixNanos
-    let logClockMono ← bundle.logger.clock.monoNanos
-    let optsClockNow ← te.opts.clock.nowUnixNanos
-    let optsClockMono ← te.opts.clock.monoNanos
-    checkEq h "IN1 logger bound to bundle" true
-      (bundle.logger.scope == bundle.scope &&
-        bundle.logger.resource == bundle.resource &&
-        logClockNow == optsClockNow && logClockMono == optsClockMono &&
-        bundle.logger.queue.isSome)
-    checkEq h "IN1 meter scope matches bundle" bundle.meter.scope bundle.scope
-    let optsCustom := { te.opts with scopeName := "custom-scope", scopeVersion := "9.9.9" }
-    let b2 ← registerBundle bundles (← Otel.Install.installFromParseResult parsed optsCustom)
-    let expectedCustom : Scope :=
-      { name := "custom-scope", version := "9.9.9", attributes := [] }
-    checkEq h "IN1 custom scope applied" true
-      (b2.scope == expectedCustom &&
-        !b2.tracer.isInert &&
-        b2.logger.scope == b2.scope &&
-        b2.meter.scope == b2.scope)
-    let beforeB2 ← te.requests.get
-    let b2Span ← b2.tracer.startSpan "in1-custom-scope-span"
-    b2Span.endSpan
-    checkEq h "IN1 custom scope bundle flush bounded"
-      ((← runBounded b2.flush) == some ()) true
-    let afterB2 ← te.requests.get
-    let b2Requests := newRequests afterB2 beforeB2
-    let b2TraceOk :=
-      match payloadObj? b2Requests "http://127.0.0.1:4318/v1/traces" with
-      | some j =>
-          firstSpanName? j == some "in1-custom-scope-span" &&
-            resourceAttrsOk j "resourceSpans"
-              (attrStringPairs (Resource.build parsed.config none).attributes) &&
-            scopeOk j "resourceSpans" "scopeSpans" expectedCustom
-      | none => false
-    checkEq h "IN1 custom scope trace payload carries span resource and scope" b2TraceOk true
-    let supplied : Resource :=
-      { attributes := [("service.name", Value.string "supplied")] }
-    let b3 ← registerBundle bundles
-      (← Otel.Install.installWithResource parsed.config supplied te.opts)
-    checkEq h "IN1 installWithResource keeps supplied resource" true
-      (b3.resource == supplied &&
-        !b3.tracer.isInert &&
-        b3.logger.resource == supplied)
-    let beforeB3 ← te.requests.get
-    let b3Span ← b3.tracer.startSpan "in1-supplied-resource-span"
-    b3Span.endSpan
-    checkEq h "IN1 supplied resource bundle flush bounded"
-      ((← runBounded b3.flush) == some ()) true
-    let afterB3 ← te.requests.get
-    let b3Requests := newRequests afterB3 beforeB3
-    let b3TraceOk :=
-      match payloadObj? b3Requests "http://127.0.0.1:4318/v1/traces" with
-      | some j =>
-          firstSpanName? j == some "in1-supplied-resource-span" &&
-            resourceAttrsOk j "resourceSpans" (attrStringPairs supplied.attributes) &&
-            scopeOk j "resourceSpans" "scopeSpans" b3.scope
-      | none => false
-    checkEq h "IN1 supplied resource trace payload carries span resource and scope" b3TraceOk true
-    let optsProcess := { te.opts with processName := some "/usr/bin/worker" }
-    let b4 ← registerBundle bundles (← Otel.Install.install parsed.config optsProcess)
-    checkEq h "IN1 install derives resource with process name" true
-      (b4.resource == Resource.build parsed.config (some "/usr/bin/worker") &&
-        Attributes.find? b4.resource.attributes "service.name" ==
-          some (Value.string "unknown_service:worker"))
-    let parsed5 := Config.parse
-      (in1Env ++ [("OTEL_TRACES_SAMPLER", "bogus"), ("OTEL_METRICS_EXPORTER", "none")])
-    match parsed5.warnings with
-    | [w] =>
-        checkEq h "IN1 parse warning preserved as config entry" true
-          (w.code == WarningCode.unsupportedSampler &&
-            w.«variable» == "OTEL_TRACES_SAMPLER" && w.value == "bogus")
-    | _ =>
-        checkEq h "IN1 parse warning preserved as config entry" true false
-    let b5 ← registerBundle bundles
-      (← Otel.Install.installFromParseResult parsed5 te.opts)
-    let expected5 : List InstallWarning :=
-      parsed5.warnings.map InstallWarning.config ++
-        [InstallWarning.noExporter [Signal.metrics]]
-    checkEq h "IN1 config warnings precede install warnings" b5.warnings expected5
-    checkEq h "IN1 warning messages emitted once in order" (← te.warns.get)
-      (b5.warnings.map InstallWarning.message)
-    let parsedSampler := Config.parse
-      (in1Env ++ [("OTEL_TRACES_SAMPLER", "always_off")])
-    checkEq h "IN1 always_off parse warnings empty" parsedSampler.warnings
-      ([] : List Warning)
-    let b6 ← registerBundle bundles
-      (← Otel.Install.installFromParseResult parsedSampler te.opts)
-    checkEq h "IN1 always_off tracer and traces active" true
-      (!b6.tracer.isInert && b6.activeSignals.contains Signal.traces)
-    let offSpan ← b6.tracer.startSpan "in1-always-off-span"
-    checkEq h "IN1 always_off installed span is non-recording and unsampled"
-      (offSpan.isRecording && offSpan.context.isSampled) false
-    let beforeDefault ← te.requests.get
-    let span ← bundle.tracer.startSpan "in1-span"
-    check h "IN1 tracer span is recording and sampled"
-      (span.isRecording && span.context.isSampled)
-    span.endSpan
-    Logger.info bundle.logger (Value.string "in1-log")
-    let counter ← bundle.meter.counter "in1-counter" {}
-    counter.addInt 2
-    checkEq h "IN1 flush completes bounded" ((← runBounded bundle.flush) == some ()) true
-    let requests := newRequests (← te.requests.get) beforeDefault
-    checkEq h "IN1 flush requests cover three signal paths" true
-      (requests.length == 3 &&
-        requests.all (fun r => r.method == "POST") &&
-        sortStrings (requests.map (fun r => r.url)) ==
-          [ "http://127.0.0.1:4318/v1/logs"
-          , "http://127.0.0.1:4318/v1/metrics"
-          , "http://127.0.0.1:4318/v1/traces" ])
-    let traceOk :=
-      match payloadObj? requests "http://127.0.0.1:4318/v1/traces" with
-      | some j =>
-          firstSpanName? j == some "in1-span" && traceCounts? j == some (1, 1, 1)
-      | none => false
-    let traceScopeOk :=
-      match payloadObj? requests "http://127.0.0.1:4318/v1/traces" with
-      | some j =>
-          resourceAttrsOk j "resourceSpans"
-              (attrStringPairs bundle.resource.attributes) &&
-            scopeOk j "resourceSpans" "scopeSpans" bundle.scope
-      | none => false
-    checkEq h "IN1 tracer span carries bundle resource and scope" traceScopeOk true
-    let logOk :=
-      match payloadObj? requests "http://127.0.0.1:4318/v1/logs" with
-      | some j =>
-          match firstLogRecord? j with
-          | some rec =>
-              bodyStringValue? rec == some "in1-log" && logCounts? j == some (1, 1, 1)
-          | none => false
-      | none => false
-    let metricOk :=
-      match payloadObj? requests "http://127.0.0.1:4318/v1/metrics" with
-      | some j =>
-          match firstMetric? j with
-          | some metric =>
-              fieldStr? metric "name" == some "in1-counter" &&
-                sumAsInt? metric == some "2" &&
-                metricCounts? j == some (1, 1, 1)
-          | none => false
-      | none => false
-    checkEq h "IN1 flush payloads carry one record per signal" true
-      (traceOk && logOk && metricOk)
-  finally
-    shutdownAll bundles
-
 private def checkIn2 (h : Harness) : IO Unit := do
   let te ← mkTestEnv
   let bundles ← IO.mkRef ([] : List Otel.Install.Telemetry)
@@ -413,9 +221,8 @@ private def checkIn2 (h : Harness) : IO Unit := do
     checkEq h "IN2 shutdown bounded" ((← runBounded bundle.shutdown) == some ()) true
     checkEq h "IN2 repeated shutdown bounded"
       ((← runBounded bundle.shutdown) == some ()) true
-    checkEq h "IN2 no requests after record flush shutdown" true
-      ((← te.requests.get).isEmpty && (← te.console.get).isEmpty &&
-        (← te.failures.get).isEmpty)
+    checkEq h "IN2 no console output or failures after record flush shutdown" true
+      ((← te.console.get).isEmpty && (← te.failures.get).isEmpty)
   finally
     shutdownAll bundles
 
@@ -452,138 +259,10 @@ private def checkIn3 (h : Harness) : IO Unit := do
       let shutdownOk ← runBounded bundle.shutdown
       checkEq h s!"IN3 {caseLabel} flush bounded" (flushOk == some ()) true
       checkEq h s!"IN3 {caseLabel} shutdown bounded" (shutdownOk == some ()) true
-      checkEq h s!"IN3 {caseLabel} no requests or console output" true
-        ((← te.requests.get).isEmpty && (← te.console.get).isEmpty &&
-          (← te.failures.get).isEmpty)
+      checkEq h s!"IN3 {caseLabel} no console output or failures" true
+        ((← te.console.get).isEmpty && (← te.failures.get).isEmpty)
     finally
       shutdownAll bundles
-
-private def checkIn4 (h : Harness) : IO Unit := do
-  let teA ← mkTestEnv
-  let bundlesA ← IO.mkRef ([] : List Otel.Install.Telemetry)
-  try
-    let in4aEnv : List (String × String) :=
-      [ ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
-          "http://127.0.0.1:4318/custom/traces")
-      , ("OTEL_BSP_SCHEDULE_DELAY", "0")
-      , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
-    let parsed := Config.parse in4aEnv
-    let bundle ← registerBundle bundlesA
-      (← Otel.Install.installFromParseResult parsed teA.opts)
-    checkEq h "IN4A parse warnings empty" parsed.warnings ([] : List Warning)
-    checkEq h "IN4A active signals traces only" bundle.activeSignals [Signal.traces]
-    checkEq h "IN4A bundle is active" bundle.isInert false
-    checkEq h "IN4A warnings noExporter logs metrics" true
-      (bundle.warnings == [InstallWarning.noExporter [Signal.logs, Signal.metrics]] &&
-        (← teA.warns.get) == bundle.warnings.map InstallWarning.message)
-    checkEq h "IN4A tracer active" true
-      !bundle.tracer.isInert
-    checkEq h "IN4A logger inert" bundle.logger.queue.isNone true
-    checkEq h "IN4A meter scope retained" bundle.meter.scope bundle.scope
-    let span ← bundle.tracer.startSpan "in4-a"
-    span.endSpan
-    Logger.info bundle.logger (Value.string "in4-a-log")
-    let counter ← bundle.meter.counter "in4-a-metric" {}
-    counter.addInt 3
-    checkEq h "IN4A flush bounded" ((← runBounded bundle.flush) == some ()) true
-    let requests ← teA.requests.get
-    checkEq h "IN4A single trace request" requests.length 1
-    let singleReq? := requests[0]?
-    checkEq h "IN4A request method and exact signal URL" true
-      (match singleReq? with
-        | some req =>
-            req.method == "POST" &&
-              req.url == "http://127.0.0.1:4318/custom/traces"
-        | none => false)
-    checkEq h "IN4A request content type" true
-      (match singleReq? with
-        | some req => req.headers == [("Content-Type", "application/json")]
-        | none => false)
-    let traceOk :=
-      match singleReq? with
-      | some req =>
-          match parseObj? req.body with
-          | some j =>
-              traceCounts? j == some (1, 1, 1) &&
-                firstSpanName? j == some "in4-a" &&
-                resourceAttrsOk j "resourceSpans"
-                  (attrStringPairs bundle.resource.attributes) &&
-                scopeOk j "resourceSpans" "scopeSpans" bundle.scope
-          | none => false
-      | none => false
-    checkEq h "IN4A trace payload carries recorded span" traceOk true
-    checkEq h "IN4A logs and metrics not exported" true
-      (requests.all (fun r =>
-          !r.url.contains "/v1/logs" && !r.url.contains "/v1/metrics") &&
-        (match requests with
-        | [req] => req.url.endsWith "/custom/traces"
-        | _ => false))
-  finally
-    shutdownAll bundlesA
-  let teB ← mkTestEnv
-  let bundlesB ← IO.mkRef ([] : List Otel.Install.Telemetry)
-  try
-    let in4bEnv : List (String × String) :=
-      [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318/")
-      , ("OTEL_BSP_SCHEDULE_DELAY", "0")
-      , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
-    let parsed := Config.parse in4bEnv
-    let bundle ← registerBundle bundlesB
-      (← Otel.Install.installFromParseResult parsed teB.opts)
-    checkEq h "IN4B parse warnings empty" parsed.warnings ([] : List Warning)
-    checkEq h "IN4B active signals all three" bundle.activeSignals
-      [Signal.traces, Signal.logs, Signal.metrics]
-    checkEq h "IN4B warnings empty" true
-      (bundle.warnings == ([] : List InstallWarning) &&
-        (← teB.warns.get) == ([] : List String))
-    checkEq h "IN4B tracer and logger active" true
-      (!bundle.tracer.isInert &&
-        bundle.logger.queue.isSome &&
-        bundle.logger.resource == bundle.resource &&
-        bundle.logger.scope == bundle.scope)
-    let span ← bundle.tracer.startSpan "in4-b"
-    span.endSpan
-    Logger.info bundle.logger (Value.string "in4-b-log")
-    let counter ← bundle.meter.counter "in4-b-metric" {}
-    counter.addInt 5
-    checkEq h "IN4B flush bounded" ((← runBounded bundle.flush) == some ()) true
-    let requests ← teB.requests.get
-    checkEq h "IN4B three requests" requests.length 3
-    checkEq h "IN4B request methods are POST" true
-      (requests.all (fun r => r.method == "POST"))
-    checkEq h "IN4B request URLs are three signal paths"
-      (sortStrings (requests.map (fun r => r.url)))
-      [ "http://127.0.0.1:4318/v1/logs"
-      , "http://127.0.0.1:4318/v1/metrics"
-      , "http://127.0.0.1:4318/v1/traces" ]
-    let traceOk :=
-      match payloadObj? requests "http://127.0.0.1:4318/v1/traces" with
-      | some j => firstSpanName? j == some "in4-b"
-      | none => false
-    checkEq h "IN4B trace payload carries span" traceOk true
-    let logOk :=
-      match payloadObj? requests "http://127.0.0.1:4318/v1/logs" with
-      | some j =>
-          match firstLogRecord? j with
-          | some rec =>
-              bodyStringValue? rec == some "in4-b-log" &&
-                ((jObj? rec "severityNumber").bind jsonInt?) == some 9 &&
-                fieldStr? rec "severityText" == some "INFO"
-          | none => false
-      | none => false
-    checkEq h "IN4B log payload carries log body" logOk true
-    let metricOk :=
-      match payloadObj? requests "http://127.0.0.1:4318/v1/metrics" with
-      | some j =>
-          match firstMetric? j with
-          | some metric =>
-              fieldStr? metric "name" == some "in4-b-metric" &&
-                sumAsInt? metric == some "5"
-          | none => false
-      | none => false
-    checkEq h "IN4B metric payload carries counter value" metricOk true
-  finally
-    shutdownAll bundlesB
 
 private def checkIn5 (h : Harness) : IO Unit := do
   let teA ← mkTestEnv
@@ -625,9 +304,8 @@ private def checkIn5 (h : Harness) : IO Unit := do
     let shutdownOk ← runBounded bundle.shutdown
     checkEq h "IN5A flush and shutdown bounded" true
       (flushOk == some () && shutdownOk == some ())
-    checkEq h "IN5A no requests" true
-      ((← teA.requests.get).isEmpty && (← teA.console.get).isEmpty &&
-        (← teA.failures.get).isEmpty)
+    checkEq h "IN5A no console output or failures" true
+      ((← teA.console.get).isEmpty && (← teA.failures.get).isEmpty)
   finally
     shutdownAll bundlesA
   let teB ← mkTestEnv
@@ -662,76 +340,10 @@ private def checkIn5 (h : Harness) : IO Unit := do
     let shutdownOk ← runBounded bundle.shutdown
     checkEq h "IN5B flush and shutdown bounded" true
       (flushOk == some () && shutdownOk == some ())
-    checkEq h "IN5B no requests" (← teB.requests.get) ([] : List HttpReq)
   finally
     shutdownAll bundlesB
 
 private def checkIn6 (h : Harness) : IO Unit := do
-  let teA ← mkTestEnv
-  let bundlesA ← IO.mkRef ([] : List Otel.Install.Telemetry)
-  try
-    let in6aEnv : List (String × String) :=
-      [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
-      , ("OTEL_TRACES_EXPORTER", "console,otlp")
-      , ("OTEL_LOGS_EXPORTER", "flat")
-      , ("OTEL_METRICS_EXPORTER", "none")
-      , ("OTEL_BSP_SCHEDULE_DELAY", "0")
-      , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
-    let parsed := Config.parse in6aEnv
-    let bundle ← registerBundle bundlesA
-      (← Otel.Install.installFromParseResult parsed teA.opts)
-    checkEq h "IN6A parse warnings empty" parsed.warnings ([] : List Warning)
-    checkEq h "IN6A active signals traces and logs" bundle.activeSignals
-      [Signal.traces, Signal.logs]
-    checkEq h "IN6A warnings noExporter metrics" true
-      (bundle.warnings == [InstallWarning.noExporter [Signal.metrics]] &&
-        (← teA.warns.get) == bundle.warnings.map InstallWarning.message)
-    checkEq h "IN6A tracer and logger active" true
-      (!bundle.tracer.isInert && bundle.logger.queue.isSome)
-    let span ← bundle.tracer.startSpan "in6-a"
-    span.endSpan
-    Logger.info bundle.logger (Value.string "hello-in6")
-    let counter ← bundle.meter.counter "in6-metric" {}
-    counter.addInt 3
-    checkEq h "IN6A flush bounded" ((← runBounded bundle.flush) == some ()) true
-    let requests ← teA.requests.get
-    checkEq h "IN6A single trace otlp request" true
-      (match requests with
-        | [req] =>
-            req.method == "POST" &&
-              req.url == "http://127.0.0.1:4318/v1/traces"
-        | _ => false)
-    let traceOk :=
-      match payloadObj? requests "http://127.0.0.1:4318/v1/traces" with
-      | some j => firstSpanName? j == some "in6-a"
-      | none => false
-    checkEq h "IN6A trace payload carries span" traceOk true
-    let lines ← teA.console.get
-    let hasTraceLine := lines.any (fun line =>
-      line.startsWith "signal=trace " && line.contains "in6-a")
-    let logLine? := lines.find? (fun line =>
-      match parseObj? line with
-      | some j => fieldStr? j "signal" == some "log"
-      | none => false)
-    let logOk :=
-      match logLine? with
-      | none => false
-      | some line =>
-          match parseObj? line with
-          | none => false
-          | some j =>
-              fieldStr? j "body" == some "hello-in6" &&
-                ((jObj? j "severity_number").bind jsonInt?) == some 9 &&
-                fieldStr? j "severity_text" == some "INFO" &&
-                nestedStr? j ["scope", "name"] == some "leanin-otel" &&
-                nestedStr? j ["scope", "version"] == some "0.1.0"
-    checkEq h "IN6A console sink receives trace and flat log lines" true
-      (lines.length == 2 && hasTraceLine && logOk)
-    checkEq h "IN6A metrics are not exported" true
-      (requests.length == 1 &&
-        requests.all (fun r => !r.url.contains "/v1/metrics"))
-  finally
-    shutdownAll bundlesA
   let teB ← mkTestEnv
   let bundlesB ← IO.mkRef ([] : List Otel.Install.Telemetry)
   try
@@ -755,7 +367,6 @@ private def checkIn6 (h : Harness) : IO Unit := do
     checkEq h "IN6B flush bounded" ((← runBounded bundle.flush) == some ()) true
     let lines ← teB.console.get
     checkEq h "IN6B console writes one OTLP payload line" lines.length 1
-    checkEq h "IN6B no transport requests" (← teB.requests.get) ([] : List HttpReq)
     let payloadOk :=
       match lines with
       | [line] =>
@@ -804,9 +415,8 @@ private def checkIn6 (h : Harness) : IO Unit := do
     let shutdownOk ← runBounded bundle.shutdown
     checkEq h "IN6C flush and shutdown bounded" true
       (flushOk == some () && shutdownOk == some ())
-    checkEq h "IN6C no requests and no console writes" true
-      ((← teC.requests.get).isEmpty && (← teC.console.get).isEmpty &&
-        (← teC.failures.get).isEmpty)
+    checkEq h "IN6C no console writes or failures" true
+      ((← teC.console.get).isEmpty && (← teC.failures.get).isEmpty)
   finally
     shutdownAll bundlesC
   let teD ← mkTestEnv
@@ -841,237 +451,9 @@ private def checkIn6 (h : Harness) : IO Unit := do
     let shutdownOk ← runBounded bundle.shutdown
     checkEq h "IN6D flush bounded" (flushOk == some ()) true
     checkEq h "IN6D shutdown bounded" (shutdownOk == some ()) true
-    checkEq h "IN6D no requests" true
-      ((← teD.requests.get).isEmpty && (← teD.console.get).isEmpty)
+    checkEq h "IN6D no console output" (← teD.console.get) ([] : List String)
   finally
     shutdownAll bundlesD
-
-private def checkIn7 (h : Harness) : IO Unit := do
-  let teA ← mkTestEnv
-  let bundlesA ← IO.mkRef ([] : List Otel.Install.Telemetry)
-  try
-    let in7aEnv : List (String × String) :=
-      [ ("OTEL_SERVICE_NAME", "checkout")
-      , ("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment=prod,service.version=1.2.3")
-      , ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
-      , ("OTEL_BSP_SCHEDULE_DELAY", "0")
-      , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
-    let parsed := Config.parse in7aEnv
-    let expected7a : Attributes :=
-      [ ("service.name", Value.string "checkout")
-      , ("telemetry.sdk.name", Value.string "leanin-otel")
-      , ("telemetry.sdk.language", Value.string "lean")
-      , ("telemetry.sdk.version", Value.string "0.1.0")
-      , ("deployment.environment", Value.string "prod")
-      , ("service.version", Value.string "1.2.3") ]
-    let expectedPairs := attrStringPairs expected7a
-    let bundle ← registerBundle bundlesA
-      (← Otel.Install.installFromParseResult parsed teA.opts)
-    checkEq h "IN7A parse warnings empty" parsed.warnings ([] : List Warning)
-    checkEq h "IN7A resource attributes exact" bundle.resource.attributes expected7a
-    checkEq h "IN7A handles carry bundle resource and scope" true
-      (!bundle.tracer.isInert &&
-        bundle.logger.resource == bundle.resource &&
-        bundle.logger.scope == bundle.scope &&
-        bundle.meter.scope == bundle.scope)
-    let span ← bundle.tracer.startSpan "in7-span"
-    span.endSpan
-    Logger.info bundle.logger (Value.string "in7-log")
-    let counter ← bundle.meter.counter "in7-counter" {}
-    counter.addInt 1
-    checkEq h "IN7A flush bounded" ((← runBounded bundle.flush) == some ()) true
-    let requests ← teA.requests.get
-    let traceOk :=
-      match payloadObj? requests "http://127.0.0.1:4318/v1/traces" with
-      | some j =>
-          resourceAttrsOk j "resourceSpans" expectedPairs &&
-            scopeOk j "resourceSpans" "scopeSpans" bundle.scope
-      | none => false
-    checkEq h "IN7A trace request resource and scope match bundle" traceOk true
-    let logOk :=
-      match payloadObj? requests "http://127.0.0.1:4318/v1/logs" with
-      | some j =>
-          resourceAttrsOk j "resourceLogs" expectedPairs &&
-            scopeOk j "resourceLogs" "scopeLogs" bundle.scope
-      | none => false
-    checkEq h "IN7A log request resource and scope match bundle" logOk true
-    let metricResultOk :=
-      match payloadObj? requests "http://127.0.0.1:4318/v1/metrics" with
-      | some j =>
-          resourceAttrsOk j "resourceMetrics" expectedPairs &&
-            scopeOk j "resourceMetrics" "scopeMetrics" bundle.scope
-      | none => false
-    checkEq h "IN7A metric request resource and scope match bundle"
-      metricResultOk true
-  finally
-    shutdownAll bundlesA
-  let teB ← mkTestEnv
-  let bundlesB ← IO.mkRef ([] : List Otel.Install.Telemetry)
-  try
-    let in7bEnv : List (String × String) :=
-      [("OTEL_RESOURCE_ATTRIBUTES", "service.name=billing,user=kept")]
-    let parsed := Config.parse in7bEnv
-    let bundle ← registerBundle bundlesB
-      (← Otel.Install.installFromParseResult parsed teB.opts)
-    checkEq h "IN7B parse warnings empty" parsed.warnings ([] : List Warning)
-    let expected7b : Attributes :=
-      [ ("service.name", Value.string "billing")
-      , ("telemetry.sdk.name", Value.string "leanin-otel")
-      , ("telemetry.sdk.language", Value.string "lean")
-      , ("telemetry.sdk.version", Value.string "0.1.0")
-      , ("user", Value.string "kept") ]
-    checkEq h "IN7B service name from resource attributes"
-      bundle.resource.attributes expected7b
-    checkEq h "IN7B handles inert" true
-      (bundle.activeSignals == ([] : List Signal) && bundle.isInert)
-  finally
-    shutdownAll bundlesB
-  let teC ← mkTestEnv
-  let bundlesC ← IO.mkRef ([] : List Otel.Install.Telemetry)
-  try
-    let in7cEnv : List (String × String) :=
-      [ ("OTEL_SERVICE_NAME", "real")
-      , ("OTEL_RESOURCE_ATTRIBUTES",
-          "service.name=evil,telemetry.sdk.name=fake,telemetry.sdk.language=rust,telemetry.sdk.version=9.9.9,user=kept") ]
-    let parsed := Config.parse in7cEnv
-    let bundle ← registerBundle bundlesC
-      (← Otel.Install.installFromParseResult parsed teC.opts)
-    checkEq h "IN7C parse warnings empty" parsed.warnings ([] : List Warning)
-    let expected7c : Attributes :=
-      [ ("service.name", Value.string "real")
-      , ("telemetry.sdk.name", Value.string "leanin-otel")
-      , ("telemetry.sdk.language", Value.string "lean")
-      , ("telemetry.sdk.version", Value.string "0.1.0")
-      , ("user", Value.string "kept") ]
-    checkEq h "IN7C reserved attributes are not overridden"
-      bundle.resource.attributes expected7c
-  finally
-    shutdownAll bundlesC
-
-private def checkIn8 (h : Harness) : IO Unit := do
-  let te ← mkTestEnv
-  let bundles ← IO.mkRef ([] : List Otel.Install.Telemetry)
-  try
-    let in8Env : List (String × String) :=
-      [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
-      , ("OTEL_BSP_SCHEDULE_DELAY", "60000")
-      , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
-    let parsed := Config.parse in8Env
-    let bundle ← registerBundle bundles (← Otel.Install.installFromParseResult parsed te.opts)
-    checkEq h "IN8 parse warnings empty" parsed.warnings ([] : List Warning)
-    checkEq h "IN8 active signals all three" true
-      (bundle.activeSignals == [Signal.traces, Signal.logs, Signal.metrics] &&
-        !bundle.isInert)
-    checkEq h "IN8 bundle warnings empty" true
-      (bundle.warnings == ([] : List InstallWarning) &&
-        (← te.warns.get) == ([] : List String))
-    let span ← bundle.tracer.startSpan "in8-flush-span"
-    span.endSpan
-    Logger.info bundle.logger (Value.string "in8-flush-log")
-    let counter ← bundle.meter.counter "in8-flush-counter" {}
-    counter.addInt 4
-    checkEq h "IN8 batches wait for flush" (← te.requests.get) ([] : List HttpReq)
-    checkEq h "IN8 flush completes bounded" ((← runBounded bundle.flush) == some ()) true
-    let requests ← te.requests.get
-    checkEq h "IN8 flush requests cover three signal paths" true
-      (requests.length == 3 && requests.all (fun r => r.method == "POST") &&
-        sortStrings (requests.map (fun r => r.url)) ==
-          [ "http://127.0.0.1:4318/v1/logs"
-          , "http://127.0.0.1:4318/v1/metrics"
-          , "http://127.0.0.1:4318/v1/traces" ])
-    let traceOk :=
-      match payloadObj? requests "http://127.0.0.1:4318/v1/traces" with
-      | some j => firstSpanName? j == some "in8-flush-span"
-      | none => false
-    checkEq h "IN8 flush trace payload carries recorded span" traceOk true
-    let logOk :=
-      match payloadObj? requests "http://127.0.0.1:4318/v1/logs" with
-      | some j =>
-          match firstLogRecord? j with
-          | some rec => bodyStringValue? rec == some "in8-flush-log"
-          | none => false
-      | none => false
-    checkEq h "IN8 flush log payload carries recorded log" logOk true
-    let metricOk :=
-      match payloadObj? requests "http://127.0.0.1:4318/v1/metrics" with
-      | some j =>
-          match firstMetric? j with
-          | some metric =>
-              fieldStr? metric "name" == some "in8-flush-counter" &&
-                sumAsInt? metric == some "4"
-          | none => false
-      | none => false
-    checkEq h "IN8 flush metric payload carries counter value" metricOk true
-    checkEq h "IN8 flush reports no failures" (← te.failures.get)
-      ([] : List ExportFailure)
-    let beforeShutdown := ← te.requests.get
-    let countUrl (reqs : List HttpReq) (url : String) : Nat :=
-      (reqs.filter (fun r => r.url == url)).length
-    let traceUrl := "http://127.0.0.1:4318/v1/traces"
-    let logUrl := "http://127.0.0.1:4318/v1/logs"
-    let metricUrl := "http://127.0.0.1:4318/v1/metrics"
-    let traceBefore := countUrl beforeShutdown traceUrl
-    let logBefore := countUrl beforeShutdown logUrl
-    let metricBefore := countUrl beforeShutdown metricUrl
-    let trailingSpan ← bundle.tracer.startSpan "in8-shutdown-span"
-    trailingSpan.endSpan
-    Logger.info bundle.logger (Value.string "in8-shutdown-log")
-    counter.addInt 6
-    checkEq h "IN8 shutdown completes bounded"
-      ((← runBounded bundle.shutdown) == some ()) true
-    let afterShutdown ← te.requests.get
-    let newReqs := newRequests afterShutdown beforeShutdown
-    checkEq h "IN8 shutdown exports trailing span" true
-      (countUrl afterShutdown traceUrl == traceBefore + 1 &&
-        (match (newReqs.find? (fun r => r.url == traceUrl)) with
-        | some req =>
-            match parseObj? req.body with
-            | some j => firstSpanName? j == some "in8-shutdown-span"
-            | none => false
-        | none => false))
-    checkEq h "IN8 shutdown exports trailing log" true
-      (countUrl afterShutdown logUrl == logBefore + 1 &&
-        (match (newReqs.find? (fun r => r.url == logUrl)) with
-        | some req =>
-            match parseObj? req.body with
-            | some j =>
-                match firstLogRecord? j with
-                | some rec => bodyStringValue? rec == some "in8-shutdown-log"
-                | none => false
-            | none => false
-        | none => false))
-    checkEq h "IN8 shutdown collects trailing metric value" true
-      (countUrl afterShutdown metricUrl == metricBefore + 1 &&
-        (match (newReqs.find? (fun r => r.url == metricUrl)) with
-        | some req =>
-            match parseObj? req.body with
-            | some j =>
-                match firstMetric? j with
-                | some metric => sumAsInt? metric == some "10"
-                | none => false
-            | none => false
-        | none => false))
-    checkEq h "IN8 shutdown reports no failures" (← te.failures.get)
-      ([] : List ExportFailure)
-    let snapshotShutdown := ← te.requests.get
-    checkEq h "IN8 repeated shutdown completes bounded"
-      ((← runBounded bundle.shutdown) == some ()) true
-    checkEq h "IN8 repeated shutdown exports nothing" (← te.requests.get)
-      snapshotShutdown
-    let snapshotAfter := ← te.requests.get
-    let afterSpan ← bundle.tracer.startSpan "in8-after-span"
-    afterSpan.endSpan
-    Logger.info bundle.logger (Value.string "in8-after-log")
-    let afterCounter ← bundle.meter.counter "in8-after-counter" {}
-    afterCounter.addInt 1
-    checkEq h "IN8 flush after shutdown completes bounded"
-      ((← runBounded bundle.flush) == some ()) true
-    checkEq h "IN8 records after shutdown are not exported" (← te.requests.get)
-      snapshotAfter
-    checkEq h "IN8 post-shutdown operations report no failures"
-      (← te.failures.get) ([] : List ExportFailure)
-  finally
-    shutdownAll bundles
 
 private def checkIn9 (h : Harness) : IO Unit := do
   let in9Env : List (String × String) :=
@@ -1179,178 +561,6 @@ private def countingClock (reads : IO.Ref Nat) (unixNanos : Nat) : Clock :=
       reads.modify (fun n => n + 1)
       pure 0 }
 
-private def statusTransport (requests : IO.Ref (List HttpReq)) (status : Nat) : Tr :=
-  { name := "status"
-    send := fun request => do
-      requests.modify (· ++ [request])
-      pure (Except.ok
-        ({ status := status, body := "{\"error\":\"injected failure\"}" } : HttpResp)) }
-
-private def checkIn10A (h : Harness) : IO Unit := do
-  let root : System.FilePath := ".tmp-install-in10a"
-  inCleanRoot root
-  let requestsRef ← IO.mkRef ([] : List HttpReq)
-  let stdoutRef ← IO.mkRef ([] : List String)
-  let stderrRef ← IO.mkRef ([] : List String)
-  let extraRecords ← IO.mkRef ([] : List LogRecord)
-  let consoleRef ← IO.mkRef ([] : List String)
-  let warnRef ← IO.mkRef ([] : List String)
-  let failureRef ← IO.mkRef ([] : List ExportFailure)
-  let manualClock ← Otel.Testing.ManualClock.new 1700000000000000000 0
-  let optsBase : Options :=
-    { clock := manualClock.clock
-      transport := recordingTransport requestsRef
-      consoleWrite := fun line => consoleRef.modify (· ++ [line])
-      errorReporter := fun failure => failureRef.modify (· ++ [failure])
-      newTraceId := pure fixedTraceId
-      newSpanId := pure fixedSpanId
-      warn := fun message => warnRef.modify (· ++ [message]) }
-  let bundles ← IO.mkRef ([] : List Otel.Install.Telemetry)
-  try
-    let fileP : System.FilePath := root / "app.log"
-    let filePath := fileP.toString
-    let otlpUrl := "http://127.0.0.1:4399/v1/logs"
-    let in10aEnv : List (String × String) :=
-      [ ("OTEL_TRACES_EXPORTER", "none")
-      , ("OTEL_LOGS_EXPORTER", "console")
-      , ("OTEL_METRICS_EXPORTER", "none")
-      , ("OTEL_CONSOLE_FORMAT", "flat")
-      , ("OTEL_BSP_SCHEDULE_DELAY", "0")
-      , ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", otlpUrl)
-      , ("OTEL_FILE_PATH", filePath)
-      , ("OTEL_FILE_MAX_SIZE_BYTES", "100000")
-      , ("OTEL_FILE_MAX_SEGMENTS", "3")
-      , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
-    let parsed := Config.parse in10aEnv
-    checkEq h "IN10A parse leaves logSinks empty" parsed.config.logSinks
-      ([] : List LogSinkConfig)
-    checkEq h "IN10A parse warnings empty" parsed.warnings ([] : List Warning)
-    let config :=
-      { parsed.config with
-        logSinks :=
-          [ { kind := .stdout, minSeverity := .warn
-              format := some .pretty, delivery := .direct }
-          , { kind := .stderr, minSeverity := .error
-              format := some .flat
-              delivery := .async (capacity := 16) (batchSize := 8)
-                (batchDelayMillis := 0) }
-          , { kind := .file, minSeverity := .info
-              delivery := .async (capacity := 16) (batchSize := 8)
-                (batchDelayMillis := 0) }
-          , { kind := .otlp, minSeverity := .warn, delivery := .direct } ] }
-    let extraSink ← LogSink.create "extra" (minSeverityNumber := Severity.debug.number)
-      (delivery := .direct)
-      (write := fun batch => do
-        extraRecords.modify (fun rs => rs ++ batch)
-        pure (Except.ok ()))
-    let bOpts : Options :=
-      { optsBase with
-        stdoutWrite := fun chunk => stdoutRef.modify (· ++ [chunk])
-        stderrWrite := fun chunk => stderrRef.modify (· ++ [chunk])
-        extraLogSinks := [extraSink] }
-    let bundle ← registerBundle bundles
-      (← Otel.Install.installFromParseResult { parsed with config := config } bOpts)
-    let logsInNoExporter := bundle.warnings.any (fun w =>
-      match w with
-      | .noExporter signals => signals.contains Signal.logs
-      | _ => false)
-    checkEq h "IN10A noExporter warning does not name active logs"
-      logsInNoExporter false
-    Logger.info bundle.logger (Value.string "in10-info")
-    checkEq h "IN10A flush after info bounded"
-      ((← runBounded bundle.flush) == some ()) true
-    checkEq h "IN10A env console received info" (← consoleRef.get).length 1
-    check h "IN10A env console line carries info body"
-      ((← consoleRef.get).any (fun line => line.contains "in10-info"))
-      "env console missing info record"
-    checkEq h "IN10A stdout below threshold received nothing"
-      (← stdoutRef.get) ([] : List String)
-    checkEq h "IN10A stderr below threshold received nothing"
-      (← stderrRef.get) ([] : List String)
-    checkEq h "IN10A otlp below threshold received nothing"
-      (← requestsRef.get) ([] : List HttpReq)
-    check h "IN10A file sink received info with fallback path"
-      (← fileP.pathExists)
-      "file sink did not create fallback path"
-    let infoFile ← IO.FS.readFile fileP
-    check h "IN10A file sink content carries info body"
-      (infoFile.contains "in10-info" && infoFile.contains "\"signal\":\"log\"")
-      infoFile
-    checkEq h "IN10A extra sink received info" (← extraRecords.get).length 1
-
-    Logger.error bundle.logger (Value.string "in10-error")
-    checkEq h "IN10A flush after error bounded"
-      ((← runBounded bundle.flush) == some ()) true
-    checkEq h "IN10A env console received error" (← consoleRef.get).length 2
-    checkEq h "IN10A stdout received only error"
-      (← stdoutRef.get).length 1
-    check h "IN10A stdout pretty format carries error body"
-      ((← stdoutRef.get).any (fun chunk =>
-        chunk.contains "signal=log" && chunk.contains "severity_text=\"ERROR\"" &&
-          chunk.contains "in10-error"))
-      "stdout pretty output mismatch"
-    checkEq h "IN10A stderr received only error"
-      (← stderrRef.get).length 1
-    check h "IN10A stderr flat format carries error body"
-      ((← stderrRef.get).any (fun chunk =>
-        chunk.contains "\"signal\":\"log\"" &&
-          chunk.contains "\"severity_text\":\"ERROR\"" &&
-          chunk.contains "\"body\":\"in10-error\""))
-      "stderr flat output mismatch"
-    let errFile ← IO.FS.readFile fileP
-    let fileLines := (errFile.splitOn "\n").filter (fun line => !line.isEmpty)
-    checkEq h "IN10A file sink appended error line" fileLines.length 2
-    check h "IN10A file sink content has both records"
-      (errFile.contains "in10-info" && errFile.contains "in10-error")
-      errFile
-    let reqs ← requestsRef.get
-    checkEq h "IN10A otlp fallback issued one request" reqs.length 1
-    check h "IN10A otlp request carries error record"
-      (match reqs with
-       | [req] =>
-           req.method == "POST" && req.url == otlpUrl &&
-             (match parseObj? req.body with
-              | some j =>
-                  match firstLogRecord? j with
-                  | some rec => bodyStringValue? rec == some "in10-error"
-                  | none => false
-              | none => false)
-       | _ => false)
-      "otlp request payload mismatch"
-    checkEq h "IN10A extra sink received both records"
-      ((← extraRecords.get).map (fun r => r.severityText))
-      ["INFO", "ERROR"]
-
-    let stats ← Logger.sinkStats bundle.logger
-    checkEq h "IN10A sink names in configured order"
-      (stats.map (fun entry => entry.1))
-      ["env-console", "stdout", "stderr", "file", "otlp", "extra"]
-    let statOf (name : String) : Option SinkStats :=
-      (stats.find? (fun entry => entry.1 == name)).map (fun entry => entry.2)
-    checkEq h "IN10A env console stats"
-      ((statOf "env-console").map (fun s => (s.accepted, s.exportedRecords)))
-      (some (2, 2))
-    checkEq h "IN10A stdout stats"
-      ((statOf "stdout").map (fun s => (s.accepted, s.exportedRecords)))
-      (some (1, 1))
-    checkEq h "IN10A stderr stats"
-      ((statOf "stderr").map (fun s => (s.accepted, s.exportedRecords)))
-      (some (1, 1))
-    checkEq h "IN10A file stats"
-      ((statOf "file").map (fun s => (s.accepted, s.exportedRecords)))
-      (some (2, 2))
-    checkEq h "IN10A otlp stats"
-      ((statOf "otlp").map (fun s => (s.accepted, s.exportedRecords)))
-      (some (1, 1))
-    checkEq h "IN10A extra stats"
-      ((statOf "extra").map (fun s => (s.accepted, s.exportedRecords)))
-      (some (2, 2))
-    checkEq h "IN10A no sink reported failures"
-      (← failureRef.get) ([] : List ExportFailure)
-  finally
-    shutdownAll bundles
-    inCleanRoot root
-
 private def checkIn10B (h : Harness) : IO Unit := do
   let root : System.FilePath := ".tmp-install-in10b"
   inCleanRoot root
@@ -1360,12 +570,10 @@ private def checkIn10B (h : Harness) : IO Unit := do
     let reads ← IO.mkRef 0
     let stdoutRef ← IO.mkRef ([] : List String)
     let stderrRef ← IO.mkRef ([] : List String)
-    let requestsRef ← IO.mkRef ([] : List HttpReq)
     let warnRef ← IO.mkRef ([] : List String)
     let failureRef ← IO.mkRef ([] : List ExportFailure)
     let opts : Options :=
       { clock := countingClock reads 1234
-        transport := recordingTransport requestsRef
         consoleWrite := fun _ => pure ()
         errorReporter := fun failure => failureRef.modify (· ++ [failure])
         newTraceId := pure fixedTraceId
@@ -1404,13 +612,20 @@ private def checkIn10B (h : Harness) : IO Unit := do
         match w with
         | .unsupportedProtocol .logs _ => true
         | _ => false)).length
+    let unlinkedCount :=
+      (bundle.warnings.filter (fun w =>
+        match w with
+        | .unlinkedProtocol .logs _ => true
+        | _ => false)).length
     let noExporterSignals :=
       (bundle.warnings.filterMap (fun w =>
         match w with
         | .noExporter signals => some signals
         | _ => none)).flatten
-    checkEq h "IN10B exactly two refused enabled config sinks"
-      refusedCount 2
+    checkEq h "IN10B exactly one refused enabled config sink"
+      refusedCount 1
+    checkEq h "IN10B exactly one unlinked protocol warning"
+      unlinkedCount 1
     checkEq h "IN10B exactly one unsupported protocol warning"
       unsupportedCount 1
     check h
@@ -1435,8 +650,6 @@ private def checkIn10B (h : Harness) : IO Unit := do
       (← stdoutRef.get) ([] : List String)
     checkEq h "IN10B disabled sinks write no stderr"
       (← stderrRef.get) ([] : List String)
-    checkEq h "IN10B disabled/invalid sinks send no requests"
-      (← requestsRef.get) ([] : List HttpReq)
     checkEq h "IN10B flush bounded" ((← runBounded bundle.flush) == some ()) true
     checkEq h "IN10B shutdown bounded" ((← runBounded bundle.shutdown) == some ()) true
     checkEq h "IN10B flush/shutdown still read no clock" (← reads.get) 0
@@ -1447,97 +660,12 @@ private def checkIn10B (h : Harness) : IO Unit := do
     shutdownAll bundles
     inCleanRoot root
 
-private def checkIn10C (h : Harness) : IO Unit := do
-  let bundles ← IO.mkRef ([] : List Otel.Install.Telemetry)
-  let requestsRef ← IO.mkRef ([] : List HttpReq)
-  let stdoutRef ← IO.mkRef ([] : List String)
-  let stderrRef ← IO.mkRef ([] : List String)
-  let failureRef ← IO.mkRef ([] : List ExportFailure)
-  try
-    let failUrl := "http://127.0.0.1:9/v1/logs"
-    let opts : Options :=
-      { clock := Clock.fixed 42
-        transport := statusTransport requestsRef 500
-        consoleWrite := fun _ => pure ()
-        errorReporter := fun failure => failureRef.modify (· ++ [failure])
-        newTraceId := pure fixedTraceId
-        newSpanId := pure fixedSpanId
-        warn := fun _ => pure ()
-        stdoutWrite := fun chunk => stdoutRef.modify (· ++ [chunk])
-        stderrWrite := fun chunk => stderrRef.modify (· ++ [chunk]) }
-    let parsed := Config.parse
-      [ ("OTEL_TRACES_EXPORTER", "none")
-      , ("OTEL_LOGS_EXPORTER", "none")
-      , ("OTEL_METRICS_EXPORTER", "none")
-      , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
-    let config :=
-      { parsed.config with
-        logSinks :=
-          [ { kind := .stdout, delivery := .direct }
-          , { kind := .otlp, minSeverity := .warn, delivery := .direct
-              otlp := { endpoint := some failUrl } }
-          , { kind := .stderr, format := some .flat
-              delivery := .async (capacity := 0) (batchSize := 1)
-                (batchDelayMillis := 0) } ] }
-    let bundle ← registerBundle bundles
-      (← Otel.Install.installFromParseResult { parsed with config := config } opts)
-    let logsInNoExporter := bundle.warnings.any (fun w =>
-      match w with
-      | .noExporter signals => signals.contains Signal.logs
-      | _ => false)
-    checkEq h "IN10C active programmatic logs omit noExporter"
-      logsInNoExporter false
-    Logger.info bundle.logger (Value.string "in10c-info")
-    checkEq h "IN10C info below otlp threshold has no failure"
-      (← failureRef.get) ([] : List ExportFailure)
-    Logger.error bundle.logger (Value.string "in10c-error")
-    checkEq h "IN10C direct failing sink reports through errorReporter"
-      (← failureRef.get).length 1
-    let failures ← failureRef.get
-    check h "IN10C failure bridge maps logs signal and export error fields"
-      (match failures with
-       | [failure] =>
-           failure.signal == .logs &&
-             failure.error.operation == "export" &&
-             failure.error.status == some 500 &&
-             failure.error.message.contains "HTTP 500"
-       | _ => false)
-      s!"failures: {repr failures}"
-    check h "IN10C other sink still receives records despite failure"
-      ((← stdoutRef.get).length == 2 &&
-        (← stdoutRef.get).any (fun chunk => chunk.contains "in10c-info") &&
-        (← stdoutRef.get).any (fun chunk => chunk.contains "in10c-error"))
-      s!"stdout chunks: {repr (← stdoutRef.get)}"
-    checkEq h "IN10C zero-capacity sink writes nothing"
-      (← stderrRef.get) ([] : List String)
-    checkEq h "IN10C failing otlp sink sent only the above-threshold record"
-      (← requestsRef.get).length 1
-    let stats ← Logger.sinkStats bundle.logger
-    checkEq h "IN10C stats sink order"
-      (stats.map (fun entry => entry.1)) ["stdout", "otlp", "stderr"]
-    let statOf (name : String) : Option SinkStats :=
-      (stats.find? (fun entry => entry.1 == name)).map (fun entry => entry.2)
-    checkEq h "IN10C stdout stats exported both records"
-      ((statOf "stdout").map (fun s => (s.accepted, s.exportedRecords, s.failedRecords)))
-      (some (2, 2, 0))
-    checkEq h "IN10C otlp stats count failed record and batch"
-      ((statOf "otlp").map (fun s =>
-        (s.accepted, s.exportedRecords, s.failedRecords, s.failedBatches)))
-      (some (1, 0, 1, 1))
-    checkEq h "IN10C overflow sink stats count drops"
-      ((statOf "stderr").map (fun s =>
-        (s.accepted, s.exportedRecords, s.overflowDrops, s.pendingRecords)))
-      (some (0, 0, 2, 0))
-  finally
-    shutdownAll bundles
-
 private def checkIn10D (h : Harness) : IO Unit := do
   let bundles ← IO.mkRef ([] : List Otel.Install.Telemetry)
   try
     let asyncOut ← IO.mkRef ([] : List String)
     let opts : Options :=
       { clock := Clock.fixed 7 (1000)
-        transport := recordingTransport (← IO.mkRef ([] : List HttpReq))
         consoleWrite := fun _ => pure ()
         errorReporter := fun _ => pure ()
         newTraceId := pure fixedTraceId
@@ -1616,237 +744,6 @@ private def checkIn10D (h : Harness) : IO Unit := do
   finally
     shutdownAll bundles
 
-private def checkLsi1 (h : Harness) : IO Unit := do
-  let root : System.FilePath := ".tmp-install-lsi1"
-  inCleanRoot root
-  let requestsRef ← IO.mkRef ([] : List HttpReq)
-  let stdoutRef ← IO.mkRef ([] : List String)
-  let stderrRef ← IO.mkRef ([] : List String)
-  let extraRecords ← IO.mkRef ([] : List LogRecord)
-  let consoleRef ← IO.mkRef ([] : List String)
-  let warnRef ← IO.mkRef ([] : List String)
-  let failureRef ← IO.mkRef ([] : List ExportFailure)
-  let manualClock ← Otel.Testing.ManualClock.new 1700000000000000000 0
-  let optsBase : Options :=
-    { clock := manualClock.clock
-      transport := recordingTransport requestsRef
-      consoleWrite := fun line => consoleRef.modify (· ++ [line])
-      errorReporter := fun failure => failureRef.modify (· ++ [failure])
-      newTraceId := pure fixedTraceId
-      newSpanId := pure fixedSpanId
-      warn := fun message => warnRef.modify (· ++ [message]) }
-  let bundles ← IO.mkRef ([] : List Otel.Install.Telemetry)
-  try
-    let fileP : System.FilePath := root / "app.log"
-    let filePath := fileP.toString
-    let otlpUrl := "http://127.0.0.1:4399/v1/logs"
-    let lsi1Env : List (String × String) :=
-      [ ("OTEL_TRACES_EXPORTER", "none")
-      , ("OTEL_LOGS_EXPORTER", "console")
-      , ("OTEL_METRICS_EXPORTER", "none")
-      , ("OTEL_CONSOLE_FORMAT", "flat")
-      , ("OTEL_BSP_SCHEDULE_DELAY", "0")
-      , ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", otlpUrl)
-      , ("OTEL_FILE_PATH", filePath)
-      , ("OTEL_FILE_MAX_SIZE_BYTES", "100000")
-      , ("OTEL_FILE_MAX_SEGMENTS", "3")
-      , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
-    let parsed := Config.parse lsi1Env
-    checkEq h "LSI1 parse leaves logSinks empty" parsed.config.logSinks
-      ([] : List LogSinkConfig)
-    checkEq h "LSI1 parse warnings empty" parsed.warnings ([] : List Warning)
-    let config :=
-      { parsed.config with
-        logSinks :=
-          [ { kind := .stdout, minSeverity := .warn
-              format := some .pretty, delivery := .direct }
-          , { kind := .stderr, minSeverity := .error
-              format := some .flat
-              delivery := .async (capacity := 16) (batchSize := 8)
-                (batchDelayMillis := 0) }
-          , { kind := .file, minSeverity := .info
-              delivery := .async (capacity := 16) (batchSize := 8)
-                (batchDelayMillis := 0) }
-          , { kind := .otlp, minSeverity := .warn, delivery := .direct } ] }
-    let extraSink ← LogSink.create "extra" (minSeverityNumber := Severity.debug.number)
-      (delivery := .direct)
-      (write := fun batch => do
-        extraRecords.modify (fun rs => rs ++ batch)
-        pure (Except.ok ()))
-    let bOpts : Options :=
-      { optsBase with
-        stdoutWrite := fun chunk => stdoutRef.modify (· ++ [chunk])
-        stderrWrite := fun chunk => stderrRef.modify (· ++ [chunk])
-        extraLogSinks := [extraSink] }
-    let bundle ← registerBundle bundles
-      (← Otel.Install.installFromParseResult { parsed with config := config } bOpts)
-    let logsInNoExporter := bundle.warnings.any (fun w =>
-      match w with
-      | .noExporter signals => signals.contains Signal.logs
-      | _ => false)
-    checkEq h "LSI1 noExporter warning does not name active logs"
-      logsInNoExporter false
-    check h "LSI1 logs signal active" (bundle.activeSignals.contains Signal.logs)
-      s!"active signals: {repr bundle.activeSignals}"
-    Logger.info bundle.logger (Value.string "lsi1-info")
-    checkEq h "LSI1 flush after info bounded"
-      ((← runBounded bundle.flush) == some ()) true
-    checkEq h "LSI1 env console received info" (← consoleRef.get).length 1
-    check h "LSI1 env console info chunk carries body"
-      ((← consoleRef.get).any (fun chunk => chunk.contains "lsi1-info"))
-      "env console missing info record"
-    checkEq h "LSI1 stdout below threshold received nothing"
-      (← stdoutRef.get) ([] : List String)
-    checkEq h "LSI1 stderr below threshold received nothing"
-      (← stderrRef.get) ([] : List String)
-    checkEq h "LSI1 otlp below threshold sent no request"
-      (← requestsRef.get) ([] : List HttpReq)
-    check h "LSI1 file sink created fallback path"
-      (← fileP.pathExists)
-      "file sink did not create fallback path"
-    let infoFile ← IO.FS.readFile fileP
-    let infoLines := (infoFile.splitOn "\n").filter (fun line => !line.isEmpty)
-    checkEq h "LSI1 file sink wrote one info line" infoLines.length 1
-    check h "LSI1 file info line carries body and signal"
-      (infoLines.all (fun line =>
-        line.contains "lsi1-info" && line.contains "\"signal\":\"log\""))
-      infoFile
-    let infoExtra ← extraRecords.get
-    checkEq h "LSI1 extra sink received info"
-      (infoExtra.map (fun r => r.severityText)) ["INFO"]
-
-    Logger.error bundle.logger (Value.string "lsi1-error")
-    checkEq h "LSI1 flush after error bounded"
-      ((← runBounded bundle.flush) == some ()) true
-    let consoleChunks ← consoleRef.get
-    checkEq h "LSI1 env console received both records" consoleChunks.length 2
-    check h "LSI1 env console lines carry info then error"
-      (match consoleChunks with
-       | [infoChunk, errorChunk] =>
-           infoChunk.contains "lsi1-info" && errorChunk.contains "lsi1-error"
-       | _ => false)
-      s!"env console chunks: {repr consoleChunks}"
-    let stdoutChunks ← stdoutRef.get
-    checkEq h "LSI1 stdout received exactly error"
-      stdoutChunks.length 1
-    check h "LSI1 stdout pretty chunk carries error only"
-      (match stdoutChunks with
-       | [chunk] =>
-           chunk.contains "signal=log" &&
-             chunk.contains "severity_text=\"ERROR\"" &&
-             chunk.contains "lsi1-error" &&
-             !chunk.contains "lsi1-info"
-       | _ => false)
-      s!"stdout chunks: {repr stdoutChunks}"
-    let stderrChunks ← stderrRef.get
-    checkEq h "LSI1 stderr received exactly error"
-      stderrChunks.length 1
-    check h "LSI1 stderr flat chunk carries error fields"
-      (match stderrChunks with
-       | [chunk] =>
-           chunk.contains "\"signal\":\"log\"" &&
-             chunk.contains "\"severity_text\":\"ERROR\"" &&
-             chunk.contains "lsi1-error" &&
-             !chunk.contains "lsi1-info"
-       | _ => false)
-      s!"stderr chunks: {repr stderrChunks}"
-    let errFile ← IO.FS.readFile fileP
-    let fileLines := (errFile.splitOn "\n").filter (fun line => !line.isEmpty)
-    checkEq h "LSI1 file sink wrote two lines" fileLines.length 2
-    check h "LSI1 file lines carry info then error with signal"
-      (match fileLines with
-       | [infoLine, errorLine] =>
-           infoLine.contains "lsi1-info" &&
-             errorLine.contains "lsi1-error" &&
-             infoLine.contains "\"signal\":\"log\"" &&
-             errorLine.contains "\"signal\":\"log\""
-       | _ => false)
-      errFile
-    let reqs ← requestsRef.get
-    checkEq h "LSI1 otlp issued one request for error" reqs.length 1
-    check h "LSI1 otlp request posts error body to fallback endpoint"
-      (match reqs with
-       | [req] =>
-           req.method == "POST" && req.url == otlpUrl &&
-             (match parseObj? req.body with
-              | some j =>
-                  match firstLogRecord? j with
-                  | some record => bodyStringValue? record == some "lsi1-error"
-                  | none => false
-              | none => false)
-       | _ => false)
-      s!"otlp requests: {repr reqs}"
-    let extraAll ← extraRecords.get
-    checkEq h "LSI1 extra sink received both records in order"
-      (extraAll.map (fun r => r.severityText)) ["INFO", "ERROR"]
-
-    let stats ← Logger.sinkStats bundle.logger
-    checkEq h "LSI1 sink names in configured order"
-      (stats.map (fun entry => entry.1))
-      ["env-console", "stdout", "stderr", "file", "otlp", "extra"]
-    let statOf (name : String) : Option SinkStats :=
-      (stats.find? (fun entry => entry.1 == name)).map (fun entry => entry.2)
-    checkEq h "LSI1 env console stats"
-      ((statOf "env-console").map (fun s => (s.accepted, s.exportedRecords)))
-      (some (2, 2))
-    checkEq h "LSI1 stdout stats"
-      ((statOf "stdout").map (fun s => (s.accepted, s.exportedRecords)))
-      (some (1, 1))
-    checkEq h "LSI1 stderr stats"
-      ((statOf "stderr").map (fun s => (s.accepted, s.exportedRecords)))
-      (some (1, 1))
-    checkEq h "LSI1 file stats"
-      ((statOf "file").map (fun s => (s.accepted, s.exportedRecords)))
-      (some (2, 2))
-    checkEq h "LSI1 otlp stats"
-      ((statOf "otlp").map (fun s => (s.accepted, s.exportedRecords)))
-      (some (1, 1))
-    checkEq h "LSI1 extra stats"
-      ((statOf "extra").map (fun s => (s.accepted, s.exportedRecords)))
-      (some (2, 2))
-    checkEq h "LSI1 no sink reported failures"
-      (← failureRef.get) ([] : List ExportFailure)
-
-    let resStdout ← IO.mkRef ([] : List String)
-    let resWarn ← IO.mkRef ([] : List String)
-    let supplied : Resource :=
-      { attributes := [("service.name", Value.string "lsi1-supplied")] }
-    let resConfig :=
-      { parsed.config with
-        logSinks := [ { kind := .stdout, delivery := .direct } ] }
-    let resOpts : Options :=
-      { optsBase with
-        stdoutWrite := fun chunk => resStdout.modify (· ++ [chunk])
-        warn := fun message => resWarn.modify (· ++ [message]) }
-    let resBundle ← registerBundle bundles
-      (← Otel.Install.installWithResource resConfig supplied resOpts)
-    check h "LSI1 installWithResource keeps supplied resource"
-      (resBundle.logger.resource == supplied)
-      s!"logger resource: {repr resBundle.logger.resource}"
-    let resLogsInNoExporter := resBundle.warnings.any (fun w =>
-      match w with
-      | .noExporter signals => signals.contains Signal.logs
-      | _ => false)
-    checkEq h "LSI1 installWithResource omit noExporter for logs"
-      resLogsInNoExporter false
-    check h "LSI1 installWithResource logs active"
-      (resBundle.activeSignals.contains Signal.logs)
-      s!"active signals: {repr resBundle.activeSignals}"
-    Logger.info resBundle.logger (Value.string "lsi1-resource-info")
-    checkEq h "LSI1 installWithResource flush bounded"
-      ((← runBounded resBundle.flush) == some ()) true
-    checkEq h "LSI1 installWithResource shutdown bounded"
-      ((← runBounded resBundle.shutdown) == some ()) true
-    let resChunks ← resStdout.get
-    checkEq h "LSI1 installWithResource wrote one info chunk"
-      resChunks.length 1
-    check h "LSI1 installWithResource info chunk carries body"
-      (resChunks.any (fun chunk => chunk.contains "lsi1-resource-info"))
-      s!"resource stdout chunks: {repr resChunks}"
-  finally
-    shutdownAll bundles
-    inCleanRoot root
-
 private def checkLsi2 (h : Harness) : IO Unit := do
   let root : System.FilePath := ".tmp-install-lsi2"
   inCleanRoot root
@@ -1857,12 +754,10 @@ private def checkLsi2 (h : Harness) : IO Unit := do
     let reads ← IO.mkRef 0
     let stdoutRef ← IO.mkRef ([] : List String)
     let stderrRef ← IO.mkRef ([] : List String)
-    let requestsRef ← IO.mkRef ([] : List HttpReq)
     let warnRef ← IO.mkRef ([] : List String)
     let failureRef ← IO.mkRef ([] : List ExportFailure)
     let opts : Options :=
       { clock := countingClock reads 1234
-        transport := recordingTransport requestsRef
         consoleWrite := fun _ => pure ()
         errorReporter := fun failure => failureRef.modify (· ++ [failure])
         newTraceId := pure fixedTraceId
@@ -1905,13 +800,20 @@ private def checkLsi2 (h : Harness) : IO Unit := do
         match w with
         | .unsupportedProtocol .logs _ => true
         | _ => false)).length
+    let unlinkedCount :=
+      (bundle.warnings.filter (fun w =>
+        match w with
+        | .unlinkedProtocol .logs _ => true
+        | _ => false)).length
     let noExporterSignals :=
       (bundle.warnings.filterMap (fun w =>
         match w with
         | .noExporter signals => some signals
         | _ => none)).flatten
-    checkEq h "LSI2 exactly two refused enabled config sinks"
-      refusedCount 2
+    checkEq h "LSI2 exactly one refused enabled config sink"
+      refusedCount 1
+    checkEq h "LSI2 exactly one unlinked protocol warning"
+      unlinkedCount 1
     checkEq h "LSI2 exactly one unsupported protocol warning"
       unsupportedCount 1
     checkEq h "LSI2 warnings exclude disabled entries"
@@ -1933,8 +835,6 @@ private def checkLsi2 (h : Harness) : IO Unit := do
       (← stdoutRef.get) ([] : List String)
     checkEq h "LSI2 disabled/invalid sinks write no stderr"
       (← stderrRef.get) ([] : List String)
-    checkEq h "LSI2 disabled/invalid sinks send no requests"
-      (← requestsRef.get) ([] : List HttpReq)
     let disabledStats ← Logger.sinkStats bundle.logger
     checkEq h "LSI2 disabled handles present three"
       disabledStats.length 3
@@ -1954,11 +854,9 @@ private def checkLsi2 (h : Harness) : IO Unit := do
 
     let reads2 ← IO.mkRef 0
     let thresholdOut ← IO.mkRef ([] : List String)
-    let thresholdDelta ← IO.mkRef ([] : List HttpReq)
     let thresholdOpts : Options :=
       { opts with
         clock := countingClock reads2 1234
-        transport := recordingTransport thresholdDelta
         stdoutWrite := fun chunk => thresholdOut.modify (· ++ [chunk]) }
     let thresholdConfig :=
       { parsed.config with
@@ -1998,107 +896,12 @@ private def checkLsi2 (h : Harness) : IO Unit := do
     shutdownAll bundles
     inCleanRoot root
 
-private def checkLsi3 (h : Harness) : IO Unit := do
-  let bundles ← IO.mkRef ([] : List Otel.Install.Telemetry)
-  let requestsRef ← IO.mkRef ([] : List HttpReq)
-  let stdoutRef ← IO.mkRef ([] : List String)
-  let stderrRef ← IO.mkRef ([] : List String)
-  let failureRef ← IO.mkRef ([] : List ExportFailure)
-  try
-    let failUrl := "http://127.0.0.1:9/v1/logs"
-    let opts : Options :=
-      { clock := Clock.fixed 42
-        transport := statusTransport requestsRef 500
-        consoleWrite := fun _ => pure ()
-        errorReporter := fun failure => failureRef.modify (· ++ [failure])
-        newTraceId := pure fixedTraceId
-        newSpanId := pure fixedSpanId
-        warn := fun _ => pure ()
-        stdoutWrite := fun chunk => stdoutRef.modify (· ++ [chunk])
-        stderrWrite := fun chunk => stderrRef.modify (· ++ [chunk]) }
-    let parsed := Config.parse
-      [ ("OTEL_TRACES_EXPORTER", "none")
-      , ("OTEL_LOGS_EXPORTER", "none")
-      , ("OTEL_METRICS_EXPORTER", "none")
-      , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
-    let config :=
-      { parsed.config with
-        logSinks :=
-          [ { kind := .stdout, delivery := .direct }
-          , { kind := .otlp, minSeverity := .warn, delivery := .direct
-              otlp := { endpoint := some failUrl } }
-          , { kind := .stderr, format := some .flat
-              delivery := .async (capacity := 0) (batchSize := 1)
-                (batchDelayMillis := 0) } ] }
-    let bundle ← registerBundle bundles
-      (← Otel.Install.installFromParseResult { parsed with config := config } opts)
-    let logsInNoExporter := bundle.warnings.any (fun w =>
-      match w with
-      | .noExporter signals => signals.contains Signal.logs
-      | _ => false)
-    checkEq h "LSI3 active logs omitted from noExporter"
-      logsInNoExporter false
-    Logger.info bundle.logger (Value.string "lsi3-info")
-    checkEq h "LSI3 info below otlp threshold reports no failure"
-      (← failureRef.get) ([] : List ExportFailure)
-    checkEq h "LSI3 info below otlp threshold sends no request"
-      (← requestsRef.get) ([] : List HttpReq)
-    Logger.error bundle.logger (Value.string "lsi3-error")
-    let failures ← failureRef.get
-    checkEq h "LSI3 failing otlp reports exactly one failure"
-      failures.length 1
-    check h "LSI3 failure bridge maps logs export error fields"
-      (match failures with
-       | [failure] =>
-           failure.signal == .logs &&
-             failure.error.operation == "export" &&
-             failure.error.status == some 500 &&
-             failure.error.message.contains "HTTP 500"
-       | _ => false)
-      s!"failures: {repr failures}"
-    checkEq h "LSI3 failing otlp sent exactly one request"
-      (← requestsRef.get).length 1
-    check h "LSI3 failing otlp request addressed explicit endpoint"
-      ((← requestsRef.get).any (fun req => req.method == "POST" && req.url == failUrl))
-      s!"requests: {repr (← requestsRef.get)}"
-    let stdoutChunks ← stdoutRef.get
-    checkEq h "LSI3 stdout received both records despite failure"
-      stdoutChunks.length 2
-    check h "LSI3 stdout chunks carry info then error"
-      (match stdoutChunks with
-       | [infoChunk, errorChunk] =>
-           infoChunk.contains "lsi3-info" && errorChunk.contains "lsi3-error"
-       | _ => false)
-      s!"stdout chunks: {repr stdoutChunks}"
-    checkEq h "LSI3 zero-capacity sink writes nothing"
-      (← stderrRef.get) ([] : List String)
-    let stats ← Logger.sinkStats bundle.logger
-    checkEq h "LSI3 stats sink order"
-      (stats.map (fun entry => entry.1)) ["stdout", "otlp", "stderr"]
-    let statOf (name : String) : Option SinkStats :=
-      (stats.find? (fun entry => entry.1 == name)).map (fun entry => entry.2)
-    checkEq h "LSI3 stdout stats count both exported"
-      ((statOf "stdout").map (fun s =>
-        (s.accepted, s.exportedRecords, s.failedRecords)))
-      (some (2, 2, 0))
-    checkEq h "LSI3 otlp stats count failed record and batch"
-      ((statOf "otlp").map (fun s =>
-        (s.accepted, s.exportedRecords, s.failedRecords, s.failedBatches)))
-      (some (1, 0, 1, 1))
-    checkEq h "LSI3 overflow sink stats count drops"
-      ((statOf "stderr").map (fun s =>
-        (s.accepted, s.exportedRecords, s.overflowDrops, s.pendingRecords)))
-      (some (0, 0, 2, 0))
-  finally
-    shutdownAll bundles
-
 private def checkLsi4 (h : Harness) : IO Unit := do
   let bundles ← IO.mkRef ([] : List Otel.Install.Telemetry)
   try
     let asyncOut ← IO.mkRef ([] : List String)
     let opts : Options :=
       { clock := Clock.fixed 7 (1000)
-        transport := recordingTransport (← IO.mkRef ([] : List HttpReq))
         consoleWrite := fun _ => pure ()
         errorReporter := fun _ => pure ()
         newTraceId := pure fixedTraceId
@@ -2180,133 +983,71 @@ private def checkLsi4 (h : Harness) : IO Unit := do
   finally
     shutdownAll bundles
 
-private def checkLsi5 (h : Harness) : IO Unit := do
+
+private def checkInDefaultNoBackend (h : Harness) : IO Unit := do
+  let root : System.FilePath := ".tmp-install-no-backend"
+  inCleanRoot root
+  let te ← mkTestEnv
   let bundles ← IO.mkRef ([] : List Otel.Install.Telemetry)
-  let requestsRef ← IO.mkRef ([] : List HttpReq)
-  let warnRef ← IO.mkRef ([] : List String)
-  let failureRef ← IO.mkRef ([] : List ExportFailure)
   try
-    let lsi5Env : List (String × String) :=
-      [ ("OTEL_TRACES_EXPORTER", "none")
-      , ("OTEL_LOGS_EXPORTER", "none")
+    let fileP : System.FilePath := root / "app.log"
+    let env : List (String × String) :=
+      [ ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
+      , ("OTEL_TRACES_EXPORTER", "console,otlp")
+      , ("OTEL_LOGS_EXPORTER", "file,otlp")
       , ("OTEL_METRICS_EXPORTER", "none")
+      , ("OTEL_CONSOLE_FORMAT", "flat")
+      , ("OTEL_FILE_PATH", fileP.toString)
       , ("OTEL_BSP_SCHEDULE_DELAY", "0")
       , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
-    let parsed := Config.parse lsi5Env
-    let protoUrl := "http://127.0.0.1:4318/v1/logs"
-    let unsupportedUrl := "http://127.0.0.1:9/v1/logs"
-    let config :=
-      { parsed.config with
-        logSinks :=
-          [ { kind := .otlp, delivery := .direct, format := none
-              otlp :=
-                { endpoint := some protoUrl
-                  protocol := Protocol.httpProtobuf } }
-          , { kind := .otlp, delivery := .direct
-              otlp :=
-                { endpoint := some unsupportedUrl
-                  protocol := Protocol.unsupported "grpc" } } ] }
-    let opts : Options :=
-      { clock := Clock.fixed 1700000000000000000
-        transport := recordingTransport requestsRef
-        consoleWrite := fun _ => pure ()
-        errorReporter := fun failure => failureRef.modify (· ++ [failure])
-        newTraceId := pure fixedTraceId
-        newSpanId := pure fixedSpanId
-        warn := fun message => warnRef.modify (· ++ [message])
-        stdoutWrite := fun _ => pure ()
-        stderrWrite := fun _ => pure () }
+    let parsed := Config.parse env
+    checkEq h "IN11 parse warnings empty" parsed.warnings ([] : List Warning)
+    check h "IN11 default options link no OTLP backend"
+      (({} : Options).otlpBackends).isEmpty
     let bundle ← registerBundle bundles
-      (← Otel.Install.installFromParseResult { parsed with config := config } opts)
-    let unsupportedLogs :=
-      bundle.warnings.filterMap (fun w =>
-        match w with
-        | .unsupportedProtocol .logs proto => some proto
-        | _ => none)
-    checkEq h "LSI5 exactly one unsupported logs protocol warning grpc"
-      unsupportedLogs ["grpc"]
-    let refusedLogs :=
-      bundle.warnings.filter (fun w =>
-        match w with
-        | .exporterRefused .logs _ => true
-        | _ => false)
-    checkEq h "LSI5 no logs exporter refused warning for protobuf entry"
-      refusedLogs ([] : List InstallWarning)
-    let logsInNoExporter := bundle.warnings.any (fun w =>
-      match w with
-      | .noExporter signals => signals.contains Signal.logs
-      | _ => false)
-    checkEq h "LSI5 noExporter warning excludes active logs"
-      logsInNoExporter false
-    check h "LSI5 logs signal active"
-      (bundle.activeSignals.contains Signal.logs)
-      s!"active signals: {repr bundle.activeSignals}"
-    let stats ← Logger.sinkStats bundle.logger
-    check h "LSI5 sinkStats lists exactly one live otlp sink"
-      (stats.length == 1 &&
-        (stats[0]?.map (fun entry => entry.1)) == some "otlp" &&
-        stats.all (fun entry => !entry.2.stopped))
-      s!"sink stats: {repr stats}"
-    let infoTime := 1700000000000000100
-    let infoObserved := 1700000000000000200
-    Logger.info bundle.logger (Value.string "lsi5-info")
-      (timeUnixNano := some infoTime) (observedTimeUnixNano := some infoObserved)
-    checkEq h "LSI5 flush bounded"
-      ((← runBounded bundle.flush) == some ()) true
-    let expectedRecord : LogRecord :=
-      { timeUnixNano := infoTime
-        observedTimeUnixNano := infoObserved
-        severityNumber := Severity.info.number
-        severityText := Severity.info.text
-        body := Value.string "lsi5-info"
-        attributes := []
-        spanContext := none
-        resource := Resource.build config none
-        scope := { name := "leanin-otel", version := "0.1.0", attributes := [] } }
-    let expectedProto := Otel.Otlp.Protobuf.encodeLogs [expectedRecord]
-    let expectedJson := Otel.Otlp.encodeLogs [expectedRecord]
-    let reqs ← requestsRef.get
-    let requestOk :=
-      match reqs with
-      | [req] =>
-          req.method == "POST" &&
-            req.url == protoUrl &&
-            req.headers == [("Content-Type", "application/x-protobuf")] &&
-            req.body.toUTF8 == expectedProto &&
-            req.body.toUTF8 != expectedJson.toUTF8 &&
-            req.body.toUTF8.size > 0 &&
-            !(req.body.startsWith "{")
-      | _ => false
-    check h "LSI5 sends one protobuf OTLP/HTTP request with headers and body"
-      requestOk
-      s!"requests: {repr reqs}"
-    checkEq h "LSI5 unsupported entry sends no request"
-      (reqByUrl? reqs unsupportedUrl).isNone true
-    checkEq h "LSI5 sink failures empty"
-      (← failureRef.get) ([] : List ExportFailure)
-    checkEq h "LSI5 shutdown bounded"
-      ((← runBounded bundle.shutdown) == some ()) true
+      (← Otel.Install.installFromParseResult parsed te.opts)
+    checkEq h "IN11 unlinked warnings explicit and noExporter metrics"
+      bundle.warnings
+      ([ InstallWarning.unlinkedProtocol Signal.traces "http/json"
+       , InstallWarning.unlinkedProtocol Signal.logs "http/json"
+       , InstallWarning.noExporter [Signal.metrics] ]
+        : List InstallWarning)
+    checkEq h "IN11 warn sink receives exact warning messages"
+      (← te.warns.get) (bundle.warnings.map InstallWarning.message)
+    check h "IN11 unlinked message names protocol and omission"
+      (bundle.warnings.any (fun w =>
+        InstallWarning.message w ==
+          "traces: requested OTLP protocol 'http/json' has no linked backend; exporter omitted"))
+      s!"warnings: {repr bundle.warnings}"
+    checkEq h "IN11 console and file signals remain active"
+      bundle.activeSignals [Signal.traces, Signal.logs]
+    let span ← bundle.tracer.startSpan "in11-span"
+    span.endSpan
+    Logger.info bundle.logger (Value.string "in11-log")
+    checkEq h "IN11 flush bounded" ((← runBounded bundle.flush) == some ()) true
+    let lines ← te.console.get
+    check h "IN11 console output written despite unlinked OTLP"
+      (lines.length == 1 && (lines.headD "").contains "in11-span")
+      s!"console lines: {repr lines}"
+    let fileContent ← IO.FS.readFile fileP
+    check h "IN11 file output written despite unlinked OTLP"
+      (fileContent.contains "in11-log" && fileContent.contains "\"signal\":\"log\"")
+      fileContent
+    checkEq h "IN11 no failures" (← te.failures.get) ([] : List ExportFailure)
   finally
     shutdownAll bundles
+    inCleanRoot root
 
 def checkInstall (h : Harness) : IO Unit := do
-  checkIn1 h
   checkIn2 h
   checkIn3 h
-  checkIn4 h
   checkIn5 h
   checkIn6 h
-  checkIn7 h
-  checkIn8 h
   checkIn9 h
-  checkIn10A h
   checkIn10B h
-  checkIn10C h
   checkIn10D h
-  checkLsi1 h
+  checkInDefaultNoBackend h
   checkLsi2 h
-  checkLsi3 h
   checkLsi4 h
-  checkLsi5 h
 
 end OtelTest

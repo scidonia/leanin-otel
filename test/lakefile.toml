@@ -22,4 +22,7 @@ globs = ["OtelTest.+"]
 [[lean_exe]]
 name = "test"
 root = "OtelTest"
-moreLinkArgs = ["-lssl", "-lcrypto"]
+
+[[lean_exe]]
+name = "s2-core-contract"
+root = "OtelTest.S2Core"

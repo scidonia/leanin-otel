@@ -8,15 +8,12 @@ import OtelTest.Resource
 import OtelTest.Log
 import OtelTest.Trace
 import OtelTest.Metrics
-import OtelTest.OtlpHttp
 import OtelTest.Console
 import OtelTest.File
 import OtelTest.LeanIn
 import OtelTest.Install
 import OtelTest.Backend
 import OtelTest.Global
-import OtelTest.Collector
-import OtelTest.E2E
 import OtelTest.ApiPackage
 import OtelTest.ApiSurface
 import OtelTest.Dependency
@@ -36,15 +33,12 @@ def main : IO UInt32 :=
     ("log", checkLog),
     ("trace", checkTrace),
     ("metrics", checkMetrics),
-    ("otlphttp", checkOtlpHttp),
     ("console", checkConsole),
     ("file", checkFile),
     ("leanin", checkLeanIn),
     ("install", checkInstall),
     ("backend", checkBackend),
     ("global", checkGlobal),
-    ("collector", checkCollector),
-    ("e2e", checkE2E),
     ("apiPackage", checkApiPackage),
     ("apiSurface", checkApiSurface),
     ("dependency", checkDependency),

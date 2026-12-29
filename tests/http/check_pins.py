@@ -20,11 +20,151 @@ HTTP_REV = "e51a749c06958cfa45f1b640d670bad9dcec1b6e"
 TLS_URL = "https://github.com/scidonia/sc-tls-lean.git"
 TLS_TAG = "v0.9.0"
 TLS_REV = "d6496a88f9a08288b9fb418a40144095175deb86"
+GRPC_URL = "https://github.com/scidonia/leanin-grpc"
+GRPC_TAG = "v0.2.1"
+GRPC_REV = "9e0ff3af072a168b3a8003281e93884e581eb06c"
+PROTOBUF_URL = "https://github.com/Lean-zh/protobuf.git"
+PROTOBUF_TAG = "v0.4.0"
+PROTOBUF_REV = "406da521c0ebb47207be28e3d9ef738de95a4dd3"
+LEANIN_TAG = "v0.36.0"
+BINARY_REV = "c1adb7380ea3a538cd800bc5974a1fa05d8b488e"
 
 ROOT_NODE = "«leanin-otel»"
 API_NODE = "«leanin-otel-api»"
+OTLP_NODE = "«leanin-otel-otlp»"
 TRANSPORT_NODE = "«transport-std»"
 TEST_NODE = "otelTest"
+
+FORBIDDEN_ROOT_REQUIRES = {
+    "http",
+    TRANSPORT_NODE,
+    "transport-std",
+    "«transport-leanin»",
+    "transport-leanin",
+    "sc_tls",
+    "«leanin-grpc»",
+    "leanin-grpc",
+    "protobuf",
+}
+FORBIDDEN_MANIFEST_TOKENS = (
+    "sc-http-lean",
+    "transport-std",
+    "transport-leanin",
+    "sc-tls-lean",
+    "sc_tls",
+    "leanin-grpc",
+    "protobuf",
+)
+
+OTLP_REQUIREMENTS = {
+    ROOT_NODE: {"kind": "path", "path": "../.."},
+    "«leanin-grpc»": {
+        "kind": "git",
+        "url": GRPC_URL,
+        "rev": GRPC_TAG,
+        "subdir": None,
+    },
+    "http": {
+        "kind": "git",
+        "url": HTTP_URL,
+        "rev": HTTP_TAG,
+        "subdir": None,
+    },
+    "«transport-leanin»": {
+        "kind": "git",
+        "url": HTTP_URL,
+        "rev": HTTP_TAG,
+        "subdir": "packages/transport-leanin",
+    },
+    TRANSPORT_NODE: {
+        "kind": "git",
+        "url": HTTP_URL,
+        "rev": HTTP_TAG,
+        "subdir": "packages/transport-std",
+    },
+    "leanin": {
+        "kind": "git",
+        "url": LEANIN_URL,
+        "rev": LEANIN_TAG,
+        "subdir": None,
+    },
+    "sc_tls": {
+        "kind": "git",
+        "url": TLS_URL,
+        "rev": TLS_TAG,
+        "subdir": None,
+    },
+    "protobuf": {
+        "kind": "git",
+        "url": PROTOBUF_URL,
+        "rev": PROTOBUF_TAG,
+        "subdir": None,
+    },
+}
+
+OTLP_DEPENDENCIES = {
+    "http": {
+        "url": HTTP_URL,
+        "tag": HTTP_TAG,
+        "rev": HTTP_REV,
+        "subDir": None,
+    },
+    "«transport-leanin»": {
+        "url": HTTP_URL,
+        "tag": HTTP_TAG,
+        "rev": HTTP_REV,
+        "subDir": "packages/transport-leanin",
+    },
+    TRANSPORT_NODE: {
+        "url": HTTP_URL,
+        "tag": HTTP_TAG,
+        "rev": HTTP_REV,
+        "subDir": "packages/transport-std",
+    },
+    "«leanin-grpc»": {
+        "url": GRPC_URL,
+        "tag": GRPC_TAG,
+        "rev": GRPC_REV,
+        "subDir": None,
+    },
+    "leanin": {
+        "url": LEANIN_URL,
+        "tag": LEANIN_TAG,
+        "rev": LEANIN_REV,
+        "subDir": None,
+    },
+    "sc_tls": {
+        "url": TLS_URL,
+        "tag": TLS_TAG,
+        "rev": TLS_REV,
+        "subDir": None,
+    },
+    "protobuf": {
+        "url": PROTOBUF_URL,
+        "tag": PROTOBUF_TAG,
+        "rev": PROTOBUF_REV,
+        "subDir": None,
+    },
+}
+
+EXPECTED_OTLP_README = {
+    "leanin-grpc": ("«leanin-grpc»", "v0.2.1", GRPC_REV),
+    "sc-http-lean (http)": ("http", "v0.34.3", HTTP_REV),
+    "transport-leanin (subpackage of sc-http-lean)": (
+        "«transport-leanin»",
+        "v0.34.3",
+        HTTP_REV,
+    ),
+    "transport-std (subpackage of sc-http-lean)": (
+        TRANSPORT_NODE,
+        "v0.34.3",
+        HTTP_REV,
+    ),
+    "LeanIn (leanin)": ("leanin", "v0.36.0", LEANIN_REV),
+    "sc_tls": ("sc_tls", "v0.9.0", TLS_REV),
+    "protobuf (Lean-zh/protobuf)": ("protobuf", "v0.4.0", PROTOBUF_REV),
+    "binary (Lean-zh/binary, transitive)": ("binary", "pinned revision", BINARY_REV),
+}
 
 failures: list[tuple[str, str]] = []
 
@@ -37,6 +177,11 @@ def report(ok: bool, description: str, detail: str = "") -> bool:
         suffix = f": {detail}" if detail else ""
         print(f"FAIL {description}{suffix}")
     return ok
+
+
+def error_detail(exc: BaseException) -> str:
+    text = f"{type(exc).__name__}: {exc}"
+    return text.replace(str(REPO_ROOT), "<repo>")
 
 
 def strip_lean_comments(text: str) -> str:
@@ -136,7 +281,7 @@ def read_text(rel: str) -> str | None:
     try:
         return (REPO_ROOT / rel).read_text(encoding="utf-8")
     except OSError as exc:
-        report(False, f"{rel} is readable", f"{type(exc).__name__}: {exc}")
+        report(False, f"{rel} is readable", error_detail(exc))
         return None
 
 
@@ -147,7 +292,7 @@ def load_json(rel: str) -> dict | None:
     try:
         data = json.loads(text)
     except Exception as exc:  # noqa: BLE001 - report malformed input as a failed check
-        report(False, f"{rel} parses as JSON", f"{type(exc).__name__}: {exc}")
+        report(False, f"{rel} parses as JSON", error_detail(exc))
         return None
     if not isinstance(data, dict):
         report(False, f"{rel} has a JSON object at top level", f"observed {type(data).__name__}")
@@ -192,10 +337,38 @@ def bind_pkg(
     return report(True, description)
 
 
-def subdir_equal(left: object, right: object) -> bool:
-    left_norm = None if left is None else left
-    right_norm = None if right is None else right
-    return left_norm == right_norm
+def forbidden_manifest_hits(
+    pkgs: dict[str, dict], tokens: tuple[str, ...] = FORBIDDEN_MANIFEST_TOKENS
+) -> list[str]:
+    hits: list[str] = []
+    for name, pkg in sorted(pkgs.items()):
+        fields = [
+            str(name),
+            str(pkg.get("url") or ""),
+            str(pkg.get("subDir") or ""),
+            str(pkg.get("dir") or ""),
+        ]
+        joined = " ".join(fields).lower()
+        for token in tokens:
+            if token.lower() in joined:
+                hits.append(f"{name}:{token}")
+    return hits
+
+
+def ssl_link_args(entries: object) -> list[str]:
+    hits: list[str] = []
+    if not isinstance(entries, list):
+        return hits
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        args = entry.get("moreLinkArgs")
+        if not isinstance(args, list):
+            continue
+        for arg in args:
+            if isinstance(arg, str) and arg in ("-lssl", "-lcrypto"):
+                hits.append(arg)
+    return hits
 
 
 def canonical_name(name: str) -> str:
@@ -204,9 +377,49 @@ def canonical_name(name: str) -> str:
         return ROOT_NODE
     if bare == "leanin-otel-api":
         return API_NODE
+    if bare == "leanin-otel-otlp":
+        return OTLP_NODE
     if bare == "transport-std":
         return TRANSPORT_NODE
     return bare
+
+
+def normalize_label(cell: str) -> str:
+    return " ".join(cell.replace("`", "").split())
+
+
+def strip_code(cell: str) -> str:
+    text = cell.strip()
+    if text.startswith("`") and text.endswith("`") and len(text) >= 2:
+        text = text[1:-1]
+    return text.strip()
+
+
+def parse_markdown_table(text: str) -> list[list[str]]:
+    rows: list[list[str]] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+        if not cells:
+            continue
+        if all(re.fullmatch(r":?-+:?", cell.replace(" ", "")) for cell in cells if cell):
+            continue
+        rows.append(cells)
+    return rows
+
+
+def find_grpc_config_files() -> list[str]:
+    hits: list[str] = []
+    for current, dirnames, filenames in os.walk(REPO_ROOT):
+        dirnames[:] = sorted(d for d in dirnames if d not in (".lake", ".git"))
+        for filename in sorted(filenames):
+            full = Path(current) / filename
+            rel = full.relative_to(REPO_ROOT).as_posix()
+            if rel.endswith("Otel/Grpc/Config.lean"):
+                hits.append(rel)
+    return hits
 
 
 def main() -> int:
@@ -223,59 +436,31 @@ def main() -> int:
         "root lakefile require parser finds the existing leanin and «leanin-otel-api» declarations",
         f"observed requires={sorted(root_requires)}",
     )
+    probe_requires = parse_requires(
+        'require http from git "https://example.invalid/sc-http-lean" @ "v0.34.3"\n'
+        'require protobuf from git "https://example.invalid/protobuf" @ "v0.4.0"\n'
+    )
+    report(
+        {"http", "protobuf"} <= set(probe_requires),
+        "root lakefile require detector flags synthetic http and protobuf requirements",
+        f"observed {sorted(probe_requires)}",
+    )
     report(
         root_package == "«leanin-otel»",
         "root lakefile package name is «leanin-otel»",
         f"observed {root_package!r}",
     )
-
-    root_http_req = root_requires.get("http")
-    if root_http_req is None:
-        report(
-            False,
-            "root lakefile requires http from sc-http-lean at v0.34.3 without a subdirectory",
-            "requirement 'http' absent from lakefile.lean",
-        )
-    else:
-        problems = []
-        if root_http_req.get("kind") != "git":
-            problems.append(f"kind={root_http_req.get('kind')!r} (expected 'git')")
-        if root_http_req.get("url") != HTTP_URL:
-            problems.append(f"url={root_http_req.get('url')!r} (expected {HTTP_URL!r})")
-        if root_http_req.get("rev") != HTTP_TAG:
-            problems.append(f"rev={root_http_req.get('rev')!r} (expected {HTTP_TAG!r})")
-        if root_http_req.get("subdir") is not None:
-            problems.append(f"subdir={root_http_req.get('subdir')!r} (expected no subdirectory)")
-        report(
-            not problems,
-            "root lakefile requires http from sc-http-lean at v0.34.3 without a subdirectory",
-            "; ".join(problems),
-        )
-
-    root_transport_req = root_requires.get(TRANSPORT_NODE)
-    if root_transport_req is None:
-        report(
-            False,
-            "root lakefile requires «transport-std» from sc-http-lean at v0.34.3 in packages/transport-std",
-            f"requirement {TRANSPORT_NODE!r} absent from lakefile.lean",
-        )
-    else:
-        problems = []
-        if root_transport_req.get("kind") != "git":
-            problems.append(f"kind={root_transport_req.get('kind')!r} (expected 'git')")
-        if root_transport_req.get("url") != HTTP_URL:
-            problems.append(f"url={root_transport_req.get('url')!r} (expected {HTTP_URL!r})")
-        if root_transport_req.get("rev") != HTTP_TAG:
-            problems.append(f"rev={root_transport_req.get('rev')!r} (expected {HTTP_TAG!r})")
-        if root_transport_req.get("subdir") != "packages/transport-std":
-            problems.append(
-                f"subdir={root_transport_req.get('subdir')!r} (expected 'packages/transport-std')"
-            )
-        report(
-            not problems,
-            "root lakefile requires «transport-std» from sc-http-lean at v0.34.3 in packages/transport-std",
-            "; ".join(problems),
-        )
+    report(
+        set(root_requires) == {API_NODE, "leanin"},
+        "root lakefile requires only leanin and «leanin-otel-api»",
+        f"observed requires={sorted(root_requires)}",
+    )
+    forbidden_root_reqs = sorted(set(root_requires) & FORBIDDEN_ROOT_REQUIRES)
+    report(
+        not forbidden_root_reqs,
+        "root lakefile requires no http, transport-std, transport-leanin, sc_tls, leanin-grpc, or protobuf",
+        f"found {forbidden_root_reqs}",
+    )
 
     root_leanin_req = root_requires.get("leanin")
     if root_leanin_req is None:
@@ -326,49 +511,31 @@ def main() -> int:
         "root manifest top-level package name is «leanin-otel»",
         f"observed {root_manifest.get('name') if isinstance(root_manifest, dict) else None!r}",
     )
+    report(
+        set(root_pkgs) == {"leanin", API_NODE, "«leanin-core»"},
+        "root manifest packages are exactly leanin, «leanin-otel-api», and inherited «leanin-core»",
+        f"observed names={sorted(root_pkgs)}",
+    )
+    root_forbidden_hits = forbidden_manifest_hits(root_pkgs)
+    report(
+        not root_forbidden_hits,
+        "root manifest has no http, transport-std, transport-leanin, sc_tls, leanin-grpc, or protobuf entry",
+        f"found {root_forbidden_hits}",
+    )
+    probe_forbidden = forbidden_manifest_hits(
+        {
+            "probe-http": {"url": "https://example.invalid/sc-http-lean.git"},
+            "protobuf": {"type": "git"},
+            "probe-clean": {"type": "path", "dir": "packages/api"},
+        }
+    )
+    report(
+        {"probe-http:sc-http-lean", "protobuf:protobuf"} <= set(probe_forbidden)
+        and not any(hit.startswith("probe-clean:") for hit in probe_forbidden),
+        "manifest closure detector flags synthetic sc-http-lean and protobuf entries and accepts a clean entry",
+        f"observed {probe_forbidden}",
+    )
 
-    bind_pkg(
-        root_pkgs,
-        "http",
-        {
-            "type": "git",
-            "url": HTTP_URL,
-            "rev": HTTP_REV,
-            "inputRev": HTTP_TAG,
-            "subDir": None,
-            "inherited": False,
-        },
-        "root manifest materializes http as non-inherited git at rev e51a749c06958cfa45f1b640d670bad9dcec1b6e inputRev v0.34.3",
-        "lake-manifest.json",
-    )
-    bind_pkg(
-        root_pkgs,
-        TRANSPORT_NODE,
-        {
-            "type": "git",
-            "url": HTTP_URL,
-            "rev": HTTP_REV,
-            "inputRev": HTTP_TAG,
-            "subDir": "packages/transport-std",
-            "inherited": False,
-        },
-        "root manifest materializes «transport-std» as non-inherited git in packages/transport-std at rev e51a749c06958cfa45f1b640d670bad9dcec1b6e inputRev v0.34.3",
-        "lake-manifest.json",
-    )
-    bind_pkg(
-        root_pkgs,
-        "sc_tls",
-        {
-            "type": "git",
-            "url": TLS_URL,
-            "rev": TLS_REV,
-            "inputRev": TLS_TAG,
-            "subDir": None,
-            "inherited": True,
-        },
-        "root manifest materializes sc_tls as inherited git at rev d6496a88f9a08288b9fb418a40144095175deb86 inputRev v0.9.0",
-        "lake-manifest.json",
-    )
     bind_pkg(
         root_pkgs,
         "leanin",
@@ -404,51 +571,6 @@ def main() -> int:
         "lake-manifest.json",
     )
 
-    def check_root_relation(
-        decl: dict[str, object] | None,
-        decl_name: str,
-        pkg: dict | None,
-        description: str,
-        expected_rev: str,
-        require_url: str,
-    ) -> None:
-        if decl is None or pkg is None:
-            missing = []
-            if decl is None:
-                missing.append(f"declaration {decl_name!r} absent from lakefile.lean")
-            if pkg is None:
-                missing.append(f"manifest entry {decl_name!r} absent from lake-manifest.json")
-            report(False, description, "; ".join(missing))
-            return
-        problems = []
-        if decl.get("rev") != pkg.get("inputRev"):
-            problems.append(
-                f"lakefile rev={decl.get('rev')!r} != manifest inputRev={pkg.get('inputRev')!r}"
-            )
-        if pkg.get("rev") != expected_rev:
-            problems.append(f"manifest rev={pkg.get('rev')!r} (expected {expected_rev!r})")
-        if decl.get("url") != pkg.get("url"):
-            problems.append(f"lakefile url={decl.get('url')!r} != manifest url={pkg.get('url')!r}")
-        if pkg.get("url") != require_url:
-            problems.append(f"manifest url={pkg.get('url')!r} (expected {require_url!r})")
-        report(not problems, description, "; ".join(problems))
-
-    check_root_relation(
-        root_http_req,
-        "http",
-        root_pkgs.get("http"),
-        "root http declaration tag equals manifest inputRev and manifest rev equals e51a749c06958cfa45f1b640d670bad9dcec1b6e",
-        HTTP_REV,
-        HTTP_URL,
-    )
-    check_root_relation(
-        root_transport_req,
-        TRANSPORT_NODE,
-        root_pkgs.get(TRANSPORT_NODE),
-        "root «transport-std» declaration tag equals manifest inputRev and manifest rev equals e51a749c06958cfa45f1b640d670bad9dcec1b6e",
-        HTTP_REV,
-        HTTP_URL,
-    )
     if root_leanin_req is None or root_pkgs.get("leanin") is None:
         missing = []
         if root_leanin_req is None:
@@ -484,7 +606,7 @@ def main() -> int:
         try:
             parsed = tomllib.loads(test_toml_text)
         except Exception as exc:  # noqa: BLE001 - report malformed input as a failed check
-            report(False, "test/lakefile.toml parses as TOML", f"{type(exc).__name__}: {exc}")
+            report(False, "test/lakefile.toml parses as TOML", error_detail(exc))
         else:
             if isinstance(parsed, dict):
                 test_toml = parsed
@@ -504,27 +626,26 @@ def main() -> int:
             if isinstance(entry, dict) and entry.get("name") == "test":
                 test_exe = entry
                 break
-    if test_exe is None:
-        observed = [
-            entry.get("name")
-            for entry in test_exes
-            if isinstance(entry, dict)
-        ] if isinstance(test_exes, list) else test_exes
-        report(
-            False,
-            "test/lakefile.toml test executable moreLinkArgs contains -lssl and -lcrypto",
-            f"lean_exe 'test' absent; observed names={observed!r}",
-        )
-    else:
-        link_args = test_exe.get("moreLinkArgs")
-        is_list = isinstance(link_args, list)
-        has_ssl = is_list and "-lssl" in link_args
-        has_crypto = is_list and "-lcrypto" in link_args
-        report(
-            has_ssl and has_crypto,
-            "test/lakefile.toml test executable moreLinkArgs contains -lssl and -lcrypto",
-            f"observed moreLinkArgs={link_args!r}",
-        )
+    report(
+        test_exe is not None,
+        "test/lakefile.toml declares the test executable",
+        f"observed names={[entry.get('name') for entry in test_exes if isinstance(entry, dict)] if isinstance(test_exes, list) else test_exes!r}",
+    )
+    observed_link_args = ssl_link_args(test_exes)
+    report(
+        not observed_link_args,
+        "test/lakefile.toml has no -lssl or -lcrypto moreLinkArgs",
+        f"observed {observed_link_args}",
+    )
+    probe_link_args = ssl_link_args(
+        [{"name": "probe", "moreLinkArgs": ["-luv", "-lssl", "-lcrypto"]}]
+    )
+    report(
+        probe_link_args == ["-lssl", "-lcrypto"]
+        and ssl_link_args([{"name": "clean", "moreLinkArgs": ["-luv"]}]) == [],
+        "OpenSSL link-arg detector flags synthetic -lssl and -lcrypto and accepts -luv",
+        f"observed {probe_link_args}",
+    )
 
     # --- Test lakefile.toml require ---
     test_requires = (
@@ -621,52 +742,17 @@ def main() -> int:
         "test manifest keeps «leanin-core» as an inherited path entry",
         "test/lake-manifest.json",
     )
-
-    for closure_name, expected_subdir in (
-        ("http", None),
-        (TRANSPORT_NODE, "packages/transport-std"),
-        ("sc_tls", None),
-    ):
-        test_entry = test_pkgs.get(closure_name)
-        report(
-            test_entry is not None and test_entry.get("inherited") is True,
-            f"test manifest includes inherited closure entry {closure_name}",
-            (
-                f"package {closure_name!r} absent from test/lake-manifest.json"
-                if test_entry is None
-                else f"inherited={test_entry.get('inherited')!r}"
-            ),
-        )
-        root_entry = root_pkgs.get(closure_name)
-        if test_entry is None or root_entry is None:
-            missing = []
-            if root_entry is None:
-                missing.append(f"root manifest entry {closure_name!r} absent")
-            if test_entry is None:
-                missing.append(f"test manifest entry {closure_name!r} absent")
-            report(
-                False,
-                f"test manifest {closure_name} url, rev, inputRev, and subDir match root manifest",
-                "; ".join(missing),
-            )
-            continue
-        problems = []
-        for field in ("url", "rev", "inputRev"):
-            if test_entry.get(field) != root_entry.get(field):
-                problems.append(
-                    f"{field}: test={test_entry.get(field)!r} root={root_entry.get(field)!r}"
-                )
-        if test_entry.get("subDir") != expected_subdir:
-            problems.append(f"test subDir={test_entry.get('subDir')!r} (expected {expected_subdir!r})")
-        if root_entry.get("subDir") != expected_subdir:
-            problems.append(f"root subDir={root_entry.get('subDir')!r} (expected {expected_subdir!r})")
-        if not subdir_equal(test_entry.get("subDir"), root_entry.get("subDir")):
-            problems.append("test and root subDir differ")
-        report(
-            not problems,
-            f"test manifest {closure_name} url, rev, inputRev, and subDir match root manifest",
-            "; ".join(problems),
-        )
+    report(
+        set(test_pkgs) == {"leanin", "«leanin-otel»", API_NODE, "«leanin-core»"},
+        "test manifest packages are exactly leanin, «leanin-otel», «leanin-otel-api», and «leanin-core»",
+        f"observed names={sorted(test_pkgs)}",
+    )
+    test_forbidden_hits = forbidden_manifest_hits(test_pkgs)
+    report(
+        not test_forbidden_hits,
+        "test manifest has no http, transport-std, transport-leanin, sc_tls, leanin-grpc, or protobuf entry",
+        f"found {test_forbidden_hits}",
+    )
 
     # --- API-consumer manifest ---
     consumer_manifest = load_json("test/api-consumer/lake-manifest.json")
@@ -819,7 +905,7 @@ def main() -> int:
             continue
         target = (api_dir / directory).resolve()
         if not (target == api_dir or api_dir in target.parents):
-            api_path_escapes.append(f"{name} dir={directory!r} resolves to {str(target)!r}")
+            api_path_escapes.append(f"{name} dir={directory!r} resolves outside packages/api")
     report(
         not api_path_escapes,
         "API manifest has no path entry resolving outside packages/api to the repository root",
@@ -841,7 +927,7 @@ def main() -> int:
         try:
             text = path.read_text(encoding="utf-8")
         except OSError as exc:
-            report(False, f"API source {rel} is readable", f"{type(exc).__name__}: {exc}")
+            report(False, f"API source {rel} is readable", error_detail(exc))
             continue
         imports_by_file[rel] = parse_imports(text)
 
@@ -955,6 +1041,225 @@ def main() -> int:
         "predicate returned True",
     )
 
+    # --- Removed gRPC package and duplicate parser ---
+    report(
+        not (REPO_ROOT / "packages/grpc").exists(),
+        "packages/grpc is absent",
+        "path exists",
+    )
+    report(
+        (REPO_ROOT / "lakefile.lean").is_file()
+        and (REPO_ROOT / "packages/api").is_dir()
+        and (REPO_ROOT / "packages/otlp").is_dir(),
+        "path detector positively finds existing lakefile.lean, packages/api, and packages/otlp",
+        "control path missing",
+    )
+    report(
+        not (REPO_ROOT / "packages/__pins_absence_sentinel__").exists(),
+        "path detector reports synthetic packages/__pins_absence_sentinel__ absent",
+        "sentinel exists",
+    )
+    grpc_config_hits = find_grpc_config_files()
+    report(
+        not grpc_config_hits,
+        "no Otel/Grpc/Config.lean file exists anywhere in the checkout",
+        f"found {grpc_config_hits}",
+    )
+    report(
+        "packages/grpc/Otel/Grpc/Config.lean".endswith("Otel/Grpc/Config.lean")
+        and not "packages/otlp/Otel/Grpc/Client.lean".endswith("Otel/Grpc/Config.lean"),
+        "duplicate-parser path detector matches synthetic Otel/Grpc/Config.lean and rejects Otel/Grpc/Client.lean",
+        "detector control failed",
+    )
+
+    # --- packages/otlp lakefile.lean ---
+    otlp_lakefile_text = read_text("packages/otlp/lakefile.lean")
+    otlp_requires: dict[str, dict[str, object]] = {}
+    otlp_package: str | None = None
+    if otlp_lakefile_text is not None:
+        otlp_requires = parse_requires(otlp_lakefile_text)
+        otlp_package = parse_package_name(otlp_lakefile_text)
+
+    report(
+        otlp_package == OTLP_NODE,
+        "packages/otlp lakefile package name is «leanin-otel-otlp»",
+        f"observed {otlp_package!r}",
+    )
+    report(
+        set(otlp_requires) == set(OTLP_REQUIREMENTS),
+        "packages/otlp lakefile requires exactly the root path and pinned OTLP dependency set",
+        f"observed requires={sorted(otlp_requires)}",
+    )
+    for name, expected in OTLP_REQUIREMENTS.items():
+        decl = otlp_requires.get(name)
+        description = (
+            f"packages/otlp lakefile pins {name} as {expected['kind']} "
+            + (
+                f"{expected['path']}"
+                if expected["kind"] == "path"
+                else f"{expected['url']} at {expected['rev']}"
+                + (f" in {expected['subdir']}" if expected.get("subdir") else "")
+            )
+        )
+        if decl is None:
+            report(False, description, f"requirement {name!r} absent from packages/otlp/lakefile.lean")
+            continue
+        problems = []
+        for field, want in expected.items():
+            if field == "subdir" and want is None:
+                if decl.get("subdir") is not None:
+                    problems.append(f"subdir={decl.get('subdir')!r} (expected none)")
+            elif decl.get(field) != want:
+                problems.append(f"{field}={decl.get(field)!r} (expected {want!r})")
+        report(not problems, description, "; ".join(problems))
+
+    # --- packages/otlp lake-manifest.json ---
+    otlp_manifest = load_json("packages/otlp/lake-manifest.json")
+    otlp_pkgs = manifest_map(otlp_manifest)
+
+    report(
+        isinstance(otlp_manifest, dict) and otlp_manifest.get("name") == OTLP_NODE,
+        "packages/otlp manifest top-level package name is «leanin-otel-otlp»",
+        f"observed {otlp_manifest.get('name') if isinstance(otlp_manifest, dict) else None!r}",
+    )
+    expected_otlp_names = set(OTLP_DEPENDENCIES) | {
+        ROOT_NODE,
+        "binary",
+        "«leanin-core»",
+        API_NODE,
+    }
+    report(
+        set(otlp_pkgs) == expected_otlp_names,
+        "packages/otlp manifest packages are exactly the direct pins, path root, inherited binary, leanin-core, and leanin-otel-api",
+        f"observed names={sorted(otlp_pkgs)}",
+    )
+    for name, expected in OTLP_DEPENDENCIES.items():
+        bind_pkg(
+            otlp_pkgs,
+            name,
+            {
+                "type": "git",
+                "url": expected["url"],
+                "rev": expected["rev"],
+                "inputRev": expected["tag"],
+                "subDir": expected["subDir"],
+                "inherited": False,
+            },
+            f"packages/otlp manifest materializes {name} as non-inherited git at rev {expected['rev']} inputRev {expected['tag']}",
+            "packages/otlp/lake-manifest.json",
+        )
+    bind_pkg(
+        otlp_pkgs,
+        ROOT_NODE,
+        {
+            "type": "path",
+            "dir": "../..",
+            "inherited": False,
+        },
+        "packages/otlp manifest keeps «leanin-otel» as a non-inherited path entry at ../..",
+        "packages/otlp/lake-manifest.json",
+    )
+    bind_pkg(
+        otlp_pkgs,
+        "binary",
+        {
+            "type": "git",
+            "rev": BINARY_REV,
+            "inputRev": None,
+            "inherited": True,
+        },
+        "packages/otlp manifest keeps binary as an inherited git entry at rev c1adb7380ea3a538cd800bc5974a1fa05d8b488e",
+        "packages/otlp/lake-manifest.json",
+    )
+    bind_pkg(
+        otlp_pkgs,
+        "«leanin-core»",
+        {
+            "type": "path",
+            "inherited": True,
+        },
+        "packages/otlp manifest keeps «leanin-core» as an inherited path entry",
+        "packages/otlp/lake-manifest.json",
+    )
+    bind_pkg(
+        otlp_pkgs,
+        API_NODE,
+        {
+            "type": "path",
+            "dir": "../../packages/api",
+            "inherited": True,
+        },
+        "packages/otlp manifest keeps «leanin-otel-api» as an inherited path entry at ../../packages/api",
+        "packages/otlp/lake-manifest.json",
+    )
+
+    # --- packages/otlp/README.md pin table ---
+    otlp_readme_text = read_text("packages/otlp/README.md")
+    if otlp_readme_text is not None:
+        probe_rows = parse_markdown_table(
+            "| Dependency | Tag | Commit |\n"
+            "| --- | --- | --- |\n"
+            "| `probe` | `v1.0.0` | `abc` |\n"
+        )
+        probe_by_first = {
+            normalize_label(cells[0]): cells
+            for cells in probe_rows
+            if len(cells) >= 3
+        }
+        probe_cells = probe_by_first.get("probe")
+        report(
+            probe_cells is not None
+            and strip_code(probe_cells[1]) == "v1.0.0"
+            and strip_code(probe_cells[2]) == "abc",
+            "README pin-table parser finds a synthetic probe row and its tag and commit cells",
+            f"observed {probe_rows}",
+        )
+        readme_rows = parse_markdown_table(otlp_readme_text)
+        readme_by_first: dict[str, list[str]] = {}
+        duplicates: list[str] = []
+        for cells in readme_rows:
+            if len(cells) < 3:
+                continue
+            label = normalize_label(cells[0])
+            if label in readme_by_first:
+                duplicates.append(label)
+            readme_by_first[label] = cells
+        report(
+            not duplicates,
+            "packages/otlp/README.md has no duplicate pin table rows",
+            f"duplicates {duplicates}",
+        )
+        for label, (manifest_name, expected_tag, expected_commit) in EXPECTED_OTLP_README.items():
+            lookup = normalize_label(label)
+            description = (
+                f"packages/otlp/README.md pin row {lookup!r} matches manifest {manifest_name!r} "
+                f"at tag {expected_tag} commit {expected_commit}"
+            )
+            cells = readme_by_first.get(lookup)
+            if cells is None:
+                report(False, description, "row absent")
+                continue
+            tag_cell = strip_code(cells[1])
+            commit_cell = strip_code(cells[2])
+            problems = []
+            if tag_cell != expected_tag:
+                problems.append(f"tag={tag_cell!r} (expected {expected_tag!r})")
+            if commit_cell != expected_commit:
+                problems.append(f"commit={commit_cell!r} (expected {expected_commit!r})")
+            entry = otlp_pkgs.get(manifest_name)
+            if entry is None:
+                problems.append(f"manifest entry {manifest_name!r} missing")
+            else:
+                if entry.get("rev") != commit_cell:
+                    problems.append(
+                        f"manifest rev={entry.get('rev')!r} != commit cell {commit_cell!r}"
+                    )
+                if manifest_name != "binary" and entry.get("inputRev") != tag_cell:
+                    problems.append(
+                        f"manifest inputRev={entry.get('inputRev')!r} != tag cell {tag_cell!r}"
+                    )
+            report(not problems, description, "; ".join(problems))
+
     # --- Package graph, cycle/direction check ---
     test_req_names: list[str] = []
     if isinstance(test_toml, dict):
@@ -964,30 +1269,38 @@ def main() -> int:
                 if isinstance(entry, dict) and isinstance(entry.get("name"), str):
                     test_req_names.append(entry["name"])
 
+    root_node_key = canonical_name(root_package or ROOT_NODE)
+    api_node_key = canonical_name(api_package or API_NODE)
+    otlp_node_key = canonical_name(otlp_package or OTLP_NODE)
     graph: dict[str, set[str]] = {
-        canonical_name(root_package): {canonical_name(name) for name in root_requires},
-        canonical_name(api_package or API_NODE): {
+        root_node_key: {canonical_name(name) for name in root_requires},
+        api_node_key: {
             canonical_name(name) for name in api_requires
         },
         TEST_NODE: {canonical_name(name) for name in test_req_names},
+        otlp_node_key: {canonical_name(name) for name in otlp_requires},
     }
-    # Ensure the canonical root/API nodes are represented even when a package name is absent.
+    # Ensure the canonical root/API/OTLP nodes are represented even when a package name is absent.
     graph.setdefault(ROOT_NODE, {canonical_name(name) for name in root_requires})
     graph.setdefault(API_NODE, {canonical_name(name) for name in api_requires})
+    graph.setdefault(OTLP_NODE, {canonical_name(name) for name in otlp_requires})
 
-    root_targets = graph.get(canonical_name(root_package or ROOT_NODE), set())
-    api_targets = graph.get(canonical_name(api_package or API_NODE), set())
+    root_targets = graph.get(root_node_key, set())
+    api_targets = graph.get(api_node_key, set())
     test_targets = graph.get(TEST_NODE, set())
+    otlp_targets = graph.get(otlp_node_key, set())
     control_missing = []
-    if canonical_name(api_package or API_NODE) not in root_targets:
+    if api_node_key not in root_targets:
         control_missing.append("root->API")
-    if canonical_name(root_package or ROOT_NODE) not in test_targets:
+    if root_node_key not in test_targets:
         control_missing.append("test->root")
     if "leanin" not in api_targets:
         control_missing.append("API->leanin")
+    if root_node_key not in otlp_targets:
+        control_missing.append("otlp->root")
     report(
         not control_missing,
-        "package graph parser sees the existing root->API, test->root, and API->leanin edges",
+        "package graph parser sees the existing root->API, test->root, API->leanin, and otlp->root edges",
         f"missing {control_missing}; graph={ {k: sorted(v) for k, v in sorted(graph.items())} }",
     )
 
@@ -1032,12 +1345,19 @@ def main() -> int:
                     stack.append(nxt)
         return seen
 
-    api_closure = reachable(graph, canonical_name(api_package or API_NODE))
+    api_closure = reachable(graph, api_node_key)
     expected_closure = {API_NODE, "leanin"}
     report(
         api_closure == expected_closure,
         "API reachable package closure is exactly {«leanin-otel-api», leanin}",
         f"observed {sorted(api_closure)}",
+    )
+    root_closure = reachable(graph, root_node_key)
+    expected_root_closure = {ROOT_NODE, API_NODE, "leanin"}
+    report(
+        root_closure == expected_root_closure,
+        "root reachable package closure is exactly {«leanin-otel», «leanin-otel-api», leanin}",
+        f"observed {sorted(root_closure)}",
     )
 
     if failures:

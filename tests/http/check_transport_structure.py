@@ -22,6 +22,11 @@ def report(ok: bool, description: str, detail: str = "") -> bool:
     return ok
 
 
+def error_detail(exc: BaseException) -> str:
+    text = f"{type(exc).__name__}: {exc}"
+    return text.replace(str(REPO_ROOT), "<repo>")
+
+
 def strip_lean_comments(text: str) -> str:
     out: list[str] = []
     i = 0
@@ -74,6 +79,15 @@ IMPORT_RE = re.compile(
 
 LEGACY_IMPORT_ROOTS = ("Std.Async.TCP", "Std.Async.Select", "Std.Async.Timer")
 ADAPTER_IMPORT_ROOTS = ("TransportStd", "Http", "Tls")
+TRANSPORT_IMPORT_ROOTS = (
+    "Otel.Export.Http",
+    "Otel.Export.Transport",
+    "Otel.Export.OtlpHttp",
+    "Otel.Export.OtlpHttpBackend",
+    "TransportStd",
+    "Http",
+    "Tls",
+)
 
 LEGACY_SYMBOLS = (
     "sendDefault",
@@ -106,13 +120,38 @@ EXPECTED_ALIASES = {
     "defaultTransport": "Otel.Export.Http.defaultTransport",
 }
 
-OWNED_TRANSPORT_SOURCES = (
+MOVED_MODULE_PATHS = (
+    "packages/otlp/Otel/Export/Transport.lean",
+    "packages/otlp/Otel/Export/Http/Types.lean",
+    "packages/otlp/Otel/Export/Http/TransportStd.lean",
+    "packages/otlp/Otel/Export/Http.lean",
+    "packages/otlp/Otel/Export/OtlpHttp.lean",
+    "packages/otlp/Otel/Export/OtlpHttpBackend.lean",
+    "packages/otlp/Otel/Otlp/Protobuf.lean",
+)
+
+ABSENT_ROOT_PATHS = (
     "Otel/Export/Transport.lean",
-    "Otel/Export/Http/Types.lean",
-    "Otel/Export/Http/TransportStd.lean",
     "Otel/Export/Http.lean",
+    "Otel/Export/Http",
     "Otel/Export/OtlpHttp.lean",
+    "Otel/Export/OtlpHttpBackend.lean",
+    "Otel/Otlp/Protobuf.lean",
+)
+
+OWNED_TRANSPORT_SOURCES = (
+    "packages/otlp/Otel/Export/Transport.lean",
+    "packages/otlp/Otel/Export/Http/Types.lean",
+    "packages/otlp/Otel/Export/Http/TransportStd.lean",
+    "packages/otlp/Otel/Export/Http.lean",
+    "packages/otlp/Otel/Export/OtlpHttp.lean",
     "Otel/Install.lean",
+    "Otel/Log/Provider.lean",
+)
+
+ROOT_TRANSPORT_FREE_SOURCES = (
+    "Otel/Install.lean",
+    "Otel/Log/Provider.lean",
 )
 
 DECL_RE = re.compile(
@@ -306,7 +345,7 @@ def load_text(rel: str) -> tuple[str | None, str]:
     except FileNotFoundError:
         return None, "file is absent"
     except Exception as exc:  # noqa: BLE001 - report unreadable input as a failed check
-        return None, f"{type(exc).__name__}: {exc}"
+        return None, error_detail(exc)
 
 
 def check_detector_controls() -> None:
@@ -326,6 +365,33 @@ def check_detector_controls() -> None:
         f"observed {adapter_hits}",
     )
 
+    transport_probe = [
+        "Otel.Export.Http.Types",
+        "Otel.Export.Transport",
+        "Otel.Export.OtlpHttp",
+        "Otel.Export.OtlpHttpBackend",
+        "TransportStd",
+        "Http.Value",
+        "Tls.Config",
+        "Otel.Export",
+        "Otel.Install",
+    ]
+    transport_hits = forbidden_modules(transport_probe, TRANSPORT_IMPORT_ROOTS)
+    report(
+        set(transport_hits)
+        == {
+            "Otel.Export.Http.Types",
+            "Otel.Export.Transport",
+            "Otel.Export.OtlpHttp",
+            "Otel.Export.OtlpHttpBackend",
+            "TransportStd",
+            "Http.Value",
+            "Tls.Config",
+        },
+        "root transport-import detector flags probe HTTP/TLS modules and accepts Otel.Export and Otel.Install",
+        f"observed {transport_hits}",
+    )
+
     symbol_probe = " ".join(LEGACY_SYMBOLS) + " chunked Transfer-Encoding \\r\\n\\r\\n"
     found_symbols = legacy_symbols_in(symbol_probe)
     found_markers = wire_markers_in(symbol_probe)
@@ -337,8 +403,34 @@ def check_detector_controls() -> None:
     )
 
 
+def check_module_locations() -> None:
+    for rel in MOVED_MODULE_PATHS:
+        report(
+            (REPO_ROOT / rel).exists(),
+            f"{rel} exists in the optional package",
+            "file is absent",
+        )
+    for rel in ABSENT_ROOT_PATHS:
+        report(
+            not (REPO_ROOT / rel).exists(),
+            f"{rel} is absent from the root package",
+            "path exists",
+        )
+    report(
+        (REPO_ROOT / "lakefile.lean").is_file()
+        and (REPO_ROOT / "packages/otlp/Otel/Export").is_dir(),
+        "path detector positively finds existing lakefile.lean and packages/otlp/Otel/Export",
+        "control path missing",
+    )
+    report(
+        not (REPO_ROOT / "packages/__transport_structure_sentinel__").exists(),
+        "path detector reports synthetic packages/__transport_structure_sentinel__ absent",
+        "sentinel exists",
+    )
+
+
 def check_transport_seam() -> None:
-    rel = "Otel/Export/Transport.lean"
+    rel = "packages/otlp/Otel/Export/Transport.lean"
     text, err = load_text(rel)
     if text is None:
         report(False, f"{rel} exists and is readable", err)
@@ -427,7 +519,7 @@ def check_owned_sources_legacy_symbols() -> None:
 
 
 def check_seam_types() -> None:
-    rel = "Otel/Export/Http/Types.lean"
+    rel = "packages/otlp/Otel/Export/Http/Types.lean"
     text, err = load_text(rel)
     if text is None:
         report(False, f"{rel} exists and is readable", err)
@@ -477,7 +569,7 @@ def check_seam_types() -> None:
 
 
 def check_transport_std_adapter() -> None:
-    rel = "Otel/Export/Http/TransportStd.lean"
+    rel = "packages/otlp/Otel/Export/Http/TransportStd.lean"
     text, err = load_text(rel)
     if text is None:
         report(False, f"{rel} exists and is readable", err)
@@ -524,7 +616,7 @@ def check_transport_std_adapter() -> None:
             f"import={ 'TransportStd' in imports } sendDefault={send_default_declared }",
         )
 
-    rel_http = "Otel/Export/Http.lean"
+    rel_http = "packages/otlp/Otel/Export/Http.lean"
     text_http, err_http = load_text(rel_http)
     if text_http is None:
         report(False, f"{rel_http} exists and is readable", err_http)
@@ -546,7 +638,7 @@ def check_transport_std_adapter() -> None:
 
 
 def check_exporter_defaults() -> None:
-    rel = "Otel/Export/OtlpHttp.lean"
+    rel = "packages/otlp/Otel/Export/OtlpHttp.lean"
     text, err = load_text(rel)
     if text is None:
         report(False, f"{rel} exists and is readable", err)
@@ -560,6 +652,11 @@ def check_exporter_defaults() -> None:
         report(
             "Otel.Export.Transport" in imports,
             f"{rel} imports Otel.Export.Transport",
+            f"observed imports={imports}",
+        )
+        report(
+            "Otel.Otlp" in imports and "Otel.Otlp.Protobuf" in imports,
+            f"{rel} imports Otel.Otlp JSON encoders and package Otel.Otlp.Protobuf",
             f"observed imports={imports}",
         )
         cleaned = strip_lean_comments(text)
@@ -582,40 +679,59 @@ def check_exporter_defaults() -> None:
                 f"observed {value!r}",
             )
 
+
+def check_root_install_and_log() -> None:
+    synthetic = parse_structures(
+        strip_lean_comments(
+            "structure Options where\n  transport : Transport := defaultTransport\n"
+        )
+    )
+    report(
+        "transport" in synthetic.get("Options", {}),
+        "structure parser positively detects a synthetic Options.transport field",
+        f"observed structures={synthetic}",
+    )
+
     rel_install = "Otel/Install.lean"
     text_install, err_install = load_text(rel_install)
     if text_install is None:
         report(False, f"{rel_install} exists and is readable", err_install)
-        report(False, f"{rel_install} imports Otel.Export.Transport", err_install)
-        report(False, f"{rel_install} structure parser finds Options.transport", err_install)
-        report(False, f"{rel_install} Options.transport defaults to the seam defaultTransport", err_install)
+        report(False, f"{rel_install} imports no transport/HTTP/TLS module", err_install)
+        report(False, f"{rel_install} structure parser finds Options without a transport field", err_install)
     else:
         report(True, f"{rel_install} exists and is readable")
         imports_install = parse_imports(text_install)
+        forbidden_install = forbidden_modules(imports_install, TRANSPORT_IMPORT_ROOTS)
         report(
-            "Otel.Export.Transport" in imports_install,
-            f"{rel_install} imports Otel.Export.Transport",
-            f"observed imports={imports_install}",
+            not forbidden_install,
+            f"{rel_install} imports no transport/HTTP/TLS module",
+            f"observed forbidden={forbidden_install} imports={imports_install}",
         )
         cleaned_install = strip_lean_comments(text_install)
         structures = parse_structures(cleaned_install)
         options = structures.get("Options")
+        has_transport = options is not None and "transport" in options
         report(
-            options is not None and "transport" in options,
-            f"{rel_install} structure parser finds Options.transport",
+            options is not None and not has_transport,
+            f"{rel_install} structure parser finds Options without a transport field",
             f"structures={sorted(structures)} fields={sorted(options) if options else None}",
         )
-        field = options.get("transport") if options else None
-        default_value = field.split(":=", 1)[1].strip() if field and ":=" in field else None
-        allowed_install = {
-            "Export.Transport.defaultTransport",
-            "Otel.Export.Transport.defaultTransport",
-            "defaultTransport",
-        }
+
+    for rel in ROOT_TRANSPORT_FREE_SOURCES:
+        if rel == rel_install:
+            continue
+        text, err = load_text(rel)
+        if text is None:
+            report(False, f"{rel} exists and is readable", err)
+            report(False, f"{rel} imports no transport/HTTP/TLS module", err)
+            continue
+        report(True, f"{rel} exists and is readable")
+        imports = parse_imports(text)
+        forbidden = forbidden_modules(imports, TRANSPORT_IMPORT_ROOTS)
         report(
-            default_value in allowed_install,
-            f"{rel_install} Options.transport defaults to the seam defaultTransport",
-            f"observed {field!r}",
+            not forbidden,
+            f"{rel} imports no transport/HTTP/TLS module",
+            f"observed forbidden={forbidden} imports={imports}",
         )
 
 
@@ -631,12 +747,12 @@ def check_api_import_closure() -> None:
                 continue
             files.append(path)
     except OSError as exc:  # noqa: BLE001 - report unreadable tree as a failed check
-        report(False, "packages/api source tree is readable", f"{type(exc).__name__}: {exc}")
+        report(False, "packages/api source tree is readable", error_detail(exc))
         return
 
     all_imports: set[str] = set()
     for path in files:
-        rel = str(path.relative_to(REPO_ROOT))
+        rel = path.relative_to(REPO_ROOT).as_posix()
         text, err = load_text(rel)
         if text is None:
             read_errors.append((rel, err))
@@ -672,11 +788,13 @@ def check_api_import_closure() -> None:
 
 def main() -> int:
     check_detector_controls()
+    check_module_locations()
     check_transport_seam()
     check_owned_sources_legacy_symbols()
     check_seam_types()
     check_transport_std_adapter()
     check_exporter_defaults()
+    check_root_install_and_log()
     check_api_import_closure()
     return 0 if not failures else 1
 
