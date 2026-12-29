@@ -24,10 +24,12 @@ private def conventionPairs : List (String × String) := [
   (httpRequestMethod, "http.request.method"),
   (httpRoute, "http.route"),
   (httpResponseStatusCode, "http.response.status_code"),
+  (httpRequestResendCount, "http.request.resend_count"),
   (urlFull, "url.full"),
   (urlPath, "url.path"),
   (urlQuery, "url.query"),
   (urlScheme, "url.scheme"),
+  (urlTemplate, "url.template"),
   (serverAddress, "server.address"),
   (serverPort, "server.port"),
   (clientAddress, "client.address"),
@@ -46,6 +48,7 @@ private def conventionPairs : List (String × String) := [
   (rpcService, "rpc.service"),
   (rpcMethod, "rpc.method"),
   (errorType, "error.type"),
+  (httpParseError, "http.parse_error"),
   (exceptionType, "exception.type"),
   (exceptionMessage, "exception.message"),
   (exceptionStacktrace, "exception.stacktrace"),
@@ -56,10 +59,11 @@ private def conventionPairs : List (String × String) := [
 ]
 
 def checkConventions (h : Harness) : IO Unit := do
-  checkEq h "S1 convention constant count is 47" conventionPairs.length 47
+  checkEq h "Convention constant count is 50" conventionPairs.length 50
   for (actual, expected) in conventionPairs do
-    checkEq h s!"S1 key spelling {expected}" actual expected
+    checkEq h s!"Convention key spelling {expected}" actual expected
+  checkEq h "httpParseError value spelling" httpParseError "http.parse_error"
   let actuals := conventionPairs.map (fun p => p.1)
-  checkEq h "S1 no duplicate convention keys" actuals.eraseDups.length actuals.length
+  checkEq h "No duplicate convention keys" actuals.eraseDups.length actuals.length
 
 end OtelTest

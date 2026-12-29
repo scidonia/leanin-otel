@@ -949,7 +949,11 @@ start and end closures read the injected monotonic clock once each, record statu
 for `error?` or a status code of at least 500, `.ok` for other status codes, and unset when
 neither is supplied), record metrics and emit logs; repeated end calls read no clock and emit
 no span, metric or log work. A span the provider returns as non-recording yields a
-non-recording handle with a no-op end closure.
+non-recording handle with a no-op end closure. One span represents one logical request or
+call and ends at terminal completion, cancellation or failure, not when response headers
+arrive; body-size observations record payload bytes actually transferred excluding headers
+(when known, including observed bytes of streamed or aborted bodies), never a buffered or
+declared size. No first-byte/TTFT semconv field is recorded.
 
 Route templates: `Observer.RouteTemplate` is a proof-bearing validated value with readable
 `RouteTemplate.value` and smart constructor `RouteTemplate.parse?`. Validation accepts a
@@ -967,14 +971,49 @@ no formatting, clock read, tracer start, log queue offer or metric atomic operat
 `Observer.log` also returns early for a valid unsampled span context. Ending or logging on a
 non-recording span performs no observer work either.
 
-Metrics: `Observer.MetricUpdate` carries structured updates — `requestCount`,
-`requestDuration` (with `durationMs`) and `activeRequests` (with a delta), each with
-`Direction.server` or `Direction.client`. Enabled construction creates
-`http.server.request.count`/`http.client.request.count` counters,
-`http.server.request.duration`/`http.client.request.duration` histograms in milliseconds and
-`http.server.active_requests`/`http.client.active_requests` up-down counters, binding
-`http.request.method`, optional `http.route` and optional `http.response.status_code`. Ending
-a recording span issues the request count and duration updates automatically.
+Typed span context: `ServerStart`, `ClientStart` and `SpanEnd` gain `http : HttpContext`
+with optional `urlScheme`, `serverAddress`, `serverPort`, `networkProtocolName`,
+`networkProtocolVersion` and `urlTemplate : Option RouteTemplate` fields; start records typed
+context through `Conventions`, end records finish-only context fields plus nonempty
+`error.type` and client-only positive `http.request.resend_count`, then explicit attributes.
+A single logical client span carries optional `http.request.resend_count` for resends, and no
+redirect or retry metric is invented. The error status rule is unchanged: `error?` or a status
+code of at least 500 sets error status, while `errorType?` alone does not set error status.
+`Conventions.urlTemplate`, `Conventions.httpRequestResendCount` and
+`Conventions.httpParseError` expose these bounded keys and value.
+
+Metrics: `Observer.MetricUpdate` carries structured updates: `requestDuration (direction :
+Direction) (method : String) (route? : Option RouteTemplate := none) (statusCode? : Option
+Nat := none) (durationSeconds : Float) (http : HttpContext := {}) (errorType? : Option String
+:= none)`, `activeRequests (direction : Direction) (delta : Int) (method? : Option String :=
+none) (route? : Option RouteTemplate := none) (http : HttpContext := {})` and `bodySize
+(direction : Direction) (bodyKind : BodyKind) (method : String) (route? : Option RouteTemplate
+:= none) (statusCode? : Option Nat := none) (bytes : Nat) (http : HttpContext := {})
+(errorType? : Option String := none)`, with `Direction.server`/`Direction.client` and
+`BodyKind.request`/`BodyKind.response`. Enabled construction creates eight instruments:
+`http.server.request.duration` and `http.client.request.duration` histograms with unit `s`;
+`http.server.active_requests` and `http.client.active_requests` up-down counters with unit
+`{request}`; and `http.server.request.body.size`, `http.server.response.body.size`,
+`http.client.request.body.size` and `http.client.response.body.size` histograms with unit
+`By`. There is no requestCount constructor and no `http.*.request.count` counters: request
+count is the duration histogram count. Attributes are bounded semconv only:
+`http.request.method`, optional `http.route`, optional `http.response.status_code`, typed
+context attributes (`url.scheme`, `server.address`, `server.port`,
+`network.protocol.name`, `network.protocol.version`, `url.template` from `RouteTemplate`),
+and optional `error.type`; raw paths, `url.path`, `url.full` and `url.query` are never
+recorded. Ending a recording span issues only the duration update in seconds; slow and error
+logs keep `duration_ms`.
+
+Parse refusal: `Observer.parseRefusalStart` and `Observer.parseRefusalEnd` model requests
+whose target could not be parsed with method `_OTHER`, no route or raw path, status 400,
+`error.type=http.parse_error` (`Conventions.httpParseError`), a default `request parse
+refused` message, and the normal error status and error log body `request failed`.
+
+Intentional API breaks (unreleased v0.4.0): `MetricUpdate.requestCount` and the
+`http.server.request.count`/`http.client.request.count` counters are removed;
+`requestDuration`'s `durationMs` parameter is renamed `durationSeconds` and its unit changes
+from `ms` to `s`; the active-requests unit changes from `1` to `{request}`; enabled
+`withTelemetry` construction creates eight instruments instead of six.
 
 Logging: ending a recording span emits a `.error` log with body `"request failed"` when the
 end record carries `error?` or a status code of at least 500, and a `.warn` log with body
@@ -1164,8 +1203,11 @@ suites in `test/OtelTest.lean`: `foundation`, `conventions`, `export`, `testing`
 - `test/OtelTest/Observer.lean` drives a fake protocol adapter through the public
   `Otel.Observer` contract with counting tracer, logger, queue, meter and clock probes: inert
   and disabled zero work, client/server span lifecycle, W3C extraction/injection,
-  route-template refusal of raw paths with fallback naming, structured metric updates,
-  error/slow logging and enabled/sampled gating.
+  route-template refusal of raw paths with fallback naming, structured metric updates with
+  semconv units (`s`, `{request}`, `By`) and body-size histograms, typed HTTP context
+  attributes, resend count with no redirect/retry metric, parse refusal (`_OTHER`, status 400,
+  `http.parse_error`), error/slow logging, enabled/sampled gating, and OBS7 README
+  synchronization of the observer lifetime, body-byte and no-TTFT documentation.
 - `test/OtelTest/Dependency.lean` checks the API-only consumer fixture under
   `test/api-consumer/`: its `lakefile.toml` declares one `leanin-otel-api` path requirement
   (`../../packages/api`), `warningAsError`, `precompileImports` and `packagesDir`;

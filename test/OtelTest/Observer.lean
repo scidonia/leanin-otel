@@ -39,7 +39,7 @@ private structure MeterProbe where
   factoryLog : IO.Ref (List FactoryCall)
   records : IO.Ref Nat
   counterRecords : IO.Ref (List (Otel.MetricNumber × Otel.Attributes))
-  durationRecords : IO.Ref (List (Float × Otel.Attributes))
+  histogramRecords : IO.Ref (List (String × Float × Otel.Attributes))
   activeRecords : IO.Ref (List (Otel.MetricNumber × Otel.Attributes))
   gaugeRecords : IO.Ref (List (Otel.MetricNumber × Otel.Attributes))
 
@@ -160,7 +160,7 @@ private def mkMeterProbe : IO MeterProbe := do
   let factoryLog ← IO.mkRef ([] : List FactoryCall)
   let records ← IO.mkRef (0 : Nat)
   let counterRecords ← IO.mkRef ([] : List (Otel.MetricNumber × Otel.Attributes))
-  let durationRecords ← IO.mkRef ([] : List (Float × Otel.Attributes))
+  let histogramRecords ← IO.mkRef ([] : List (String × Float × Otel.Attributes))
   let activeRecords ← IO.mkRef ([] : List (Otel.MetricNumber × Otel.Attributes))
   let gaugeRecords ← IO.mkRef ([] : List (Otel.MetricNumber × Otel.Attributes))
   let meter : Otel.Meter :=
@@ -188,14 +188,14 @@ private def mkMeterProbe : IO MeterProbe := do
         pure
           { record := fun value attrs => do
               records.modify (fun n => n + 1)
-              durationRecords.modify (fun xs => xs ++ [(value, attrs)]) } }
+              histogramRecords.modify (fun xs => xs ++ [(name, value, attrs)]) } }
   pure
     { meter := meter
       factories := factories
       factoryLog := factoryLog
       records := records
       counterRecords := counterRecords
-      durationRecords := durationRecords
+      histogramRecords := histogramRecords
       activeRecords := activeRecords
       gaugeRecords := gaugeRecords }
 
@@ -256,6 +256,9 @@ private def adapterInject (ctx : Otel.SpanContext) : List (String × String) :=
 private def durationMsOf (stepNs : Nat) : Float :=
   stepNs.toFloat / 1000000.0
 
+private def durationSecondsOf (stepNs : Nat) : Float :=
+  stepNs.toFloat / 1000000000.0
+
 private def attributesHaveSubstring (attrs : Otel.Attributes) (needle : String) : Bool :=
   attrs.any (fun entry =>
     match entry.2 with
@@ -279,7 +282,7 @@ private def checkNoWork (h : Harness) (label : String) (p : Probes)
     (← p.meter.factoryLog.get).length expectedFactories
   checkEq h s!"{label} metric record atomics" (← p.meter.records.get) 0
   checkEq h s!"{label} counter records" (← p.meter.counterRecords.get).length 0
-  checkEq h s!"{label} duration records" (← p.meter.durationRecords.get).length 0
+  checkEq h s!"{label} histogram records" (← p.meter.histogramRecords.get).length 0
   checkEq h s!"{label} active records" (← p.meter.activeRecords.get).length 0
   checkEq h s!"{label} gauge records" (← p.meter.gaugeRecords.get).length 0
 
@@ -312,9 +315,10 @@ private def checkObs1 (h : Harness) : IO Unit := do
       attributes := [("finish", Otel.Value.string "done")] }
   Otel.Observer.endSpan serverSpan finish
   Otel.Observer.endSpan clientSpan finish
-  Otel.Observer.recordMetric inert (.requestCount .server "GET" route? (some 500))
   Otel.Observer.recordMetric inert
     (.requestDuration .client "GET" none (some 500) 12.5)
+  Otel.Observer.recordMetric inert
+    (.bodySize .server .response "GET" route? (some 500) 128)
   Otel.Observer.recordMetric inert (.activeRequests .server 1)
   Otel.Observer.log inert .error "inert-log" [] (some parent)
   checkNoWork h "OBS1 inert" pInert
@@ -346,9 +350,10 @@ private def checkObs1 (h : Harness) : IO Unit := do
     disabledClient.context Otel.SpanContext.invalid
   Otel.Observer.endSpan disabledServer finish
   Otel.Observer.endSpan disabledClient finish
-  Otel.Observer.recordMetric disabled (.requestCount .server "GET" route? (some 500))
   Otel.Observer.recordMetric disabled
     (.requestDuration .client "GET" none (some 500) 12.5)
+  Otel.Observer.recordMetric disabled
+    (.bodySize .server .response "GET" route? (some 500) 128)
   Otel.Observer.recordMetric disabled (.activeRequests .server 1)
   Otel.Observer.log disabled .error "disabled-log" [] (some parent)
   checkNoWork h "OBS1 disabled" pDisabled
@@ -806,23 +811,38 @@ private def checkObs4 (h : Harness) : IO Unit := do
 
 private def checkObs5 (h : Harness) : IO Unit := do
   let expectedFactories : List (String × String) := [
-    ("counter", "http.server.request.count"),
-    ("counter", "http.client.request.count"),
     ("histogram", "http.server.request.duration"),
     ("histogram", "http.client.request.duration"),
     ("upDownCounter", "http.server.active_requests"),
-    ("upDownCounter", "http.client.active_requests")
+    ("upDownCounter", "http.client.active_requests"),
+    ("histogram", "http.server.request.body.size"),
+    ("histogram", "http.server.response.body.size"),
+    ("histogram", "http.client.request.body.size"),
+    ("histogram", "http.client.response.body.size")
   ]
   let p ← mkProbes 0 1_000_000
   let observer ← observerFor p (slowThresholdMs := 10)
   checkEq h "OBS5 enabled construction meter factory count"
-    (← p.meter.factories.get) 6
+    (← p.meter.factories.get) 8
   let factoryCalls ← p.meter.factoryLog.get
   checkEq h "OBS5 enabled construction factory kinds and names"
     (factoryCalls.map (fun c => (c.kind, c.name))) expectedFactories
-  checkEq h "OBS5 histogram factory units are ms"
-    ((factoryCalls.filter (fun c => c.kind == "histogram")).map (fun c => c.unit))
-    ["ms", "ms"]
+  checkEq h "OBS5 duration histogram factory units are s"
+    ((factoryCalls.filter (fun c => c.name.endsWith "request.duration")).map
+      (fun c => c.unit))
+    ["s", "s"]
+  checkEq h "OBS5 active upDownCounter factory units are {request}"
+    ((factoryCalls.filter (fun c => c.name.endsWith "active_requests")).map
+      (fun c => c.unit))
+    ["{request}", "{request}"]
+  checkEq h "OBS5 body-size histogram factory units are By"
+    ((factoryCalls.filter (fun c => c.name.endsWith "body.size")).map
+      (fun c => c.unit))
+    ["By", "By", "By", "By"]
+  checkEq h "OBS5 no counter factories are created"
+    (factoryCalls.filter (fun c => c.kind == "counter")).length 0
+  checkEq h "OBS5 no request.count instruments are created"
+    (factoryCalls.filter (fun c => c.name.endsWith "request.count")).length 0
   let route? := Otel.Observer.RouteTemplate.parse? "/orders/{id}"
   match route? with
   | none => check h "OBS5 valid route parses" false "parse? returned none"
@@ -830,59 +850,131 @@ private def checkObs5 (h : Harness) : IO Unit := do
       let serverSpan ← Otel.Observer.startServerSpan observer
         { method := "GET", route? := some route }
       Otel.Observer.endSpan serverSpan { statusCode := some 200 }
-      checkEq h "OBS5 active server end records count and duration"
-        (← p.meter.records.get) 2
+      checkEq h "OBS5 active server end records duration only"
+        (← p.meter.records.get) 1
       let expectedAttrs : Otel.Attributes := [
         (Otel.Conventions.httpRequestMethod, Otel.Value.string "GET"),
         (Otel.Conventions.httpRoute, Otel.Value.string "/orders/{id}"),
         (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 200)
       ]
-      let counters ← p.meter.counterRecords.get
-      checkEq h "OBS5 server count record count" counters.length 1
-      match counters with
-      | [(number, attrs)] => do
-          checkEq h "OBS5 server count value" number (Otel.MetricNumber.int 1)
-          checkEq h "OBS5 server count attrs" attrs expectedAttrs
-      | _ => check h "OBS5 server count record present" false s!"got {counters.length} records"
-      let durations ← p.meter.durationRecords.get
-      checkEq h "OBS5 server duration record count" durations.length 1
-      match durations with
-      | [(value, attrs)] => do
-          checkEq h "OBS5 server duration value" value (durationMsOf 1_000_000)
+      checkEq h "OBS5 server end records no counters"
+        (← p.meter.counterRecords.get).length 0
+      let histograms ← p.meter.histogramRecords.get
+      checkEq h "OBS5 server duration record count" histograms.length 1
+      match histograms with
+      | [(name, value, attrs)] => do
+          checkEq h "OBS5 server duration instrument name" name
+            "http.server.request.duration"
+          checkEq h "OBS5 server duration value is seconds" value
+            (durationSecondsOf 1_000_000)
           checkEq h "OBS5 server duration attrs" attrs expectedAttrs
-      | _ => check h "OBS5 server duration record present" false s!"got {durations.length} records"
+      | _ => check h "OBS5 server duration record present" false s!"got {histograms.length} records"
 
-  let clientSpan ← Otel.Observer.startClientSpan observer { method := "POST" }
-  Otel.Observer.endSpan clientSpan { statusCode := some 204 }
-  checkEq h "OBS5 active client end adds count and duration atomics"
-    (← p.meter.records.get) 4
-  let expectedClientAttrs : Otel.Attributes := [
-    (Otel.Conventions.httpRequestMethod, Otel.Value.string "POST"),
-    (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 204)
-  ]
-  let counters ← p.meter.counterRecords.get
-  checkEq h "OBS5 client count record count" counters.length 2
-  match counters.reverse with
-  | (number, attrs) :: _ => do
-      checkEq h "OBS5 client count value" number (Otel.MetricNumber.int 1)
-      checkEq h "OBS5 client count attrs" attrs expectedClientAttrs
-  | [] => check h "OBS5 client count record present" false "no records"
-  let durations ← p.meter.durationRecords.get
-  checkEq h "OBS5 client duration record count" durations.length 2
-  match durations.reverse with
-  | (value, attrs) :: _ => do
-      checkEq h "OBS5 client duration value" value (durationMsOf 1_000_000)
-      checkEq h "OBS5 client duration attrs" attrs expectedClientAttrs
-  | [] => check h "OBS5 client duration record present" false "no records"
+      let clientSpan ← Otel.Observer.startClientSpan observer { method := "POST" }
+      Otel.Observer.endSpan clientSpan { statusCode := some 204 }
+      checkEq h "OBS5 active client end adds duration atomic"
+        (← p.meter.records.get) 2
+      let expectedClientAttrs : Otel.Attributes := [
+        (Otel.Conventions.httpRequestMethod, Otel.Value.string "POST"),
+        (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 204)
+      ]
+      let histograms ← p.meter.histogramRecords.get
+      checkEq h "OBS5 client duration record count" histograms.length 2
+      match histograms.reverse with
+      | (name, value, attrs) :: _ => do
+          checkEq h "OBS5 client duration instrument name" name
+            "http.client.request.duration"
+          checkEq h "OBS5 client duration value is seconds" value
+            (durationSecondsOf 1_000_000)
+          checkEq h "OBS5 client duration attrs" attrs expectedClientAttrs
+      | [] => check h "OBS5 client duration record present" false "no records"
 
-  Otel.Observer.recordMetric observer (.activeRequests .server 2)
-  Otel.Observer.recordMetric observer (.activeRequests .client (-1))
-  checkEq h "OBS5 activeRequests up-down probe records"
-    (← p.meter.activeRecords.get)
-    [(Otel.MetricNumber.int 2, ([] : Otel.Attributes)),
-     (Otel.MetricNumber.int (-1), ([] : Otel.Attributes))]
-  checkEq h "OBS5 activeRequests updates total metric atomics"
-    (← p.meter.records.get) 6
+      let http : Otel.Observer.HttpContext :=
+        { urlScheme := some "https"
+          serverAddress := some "api.example.com"
+          serverPort := some 443
+          networkProtocolName := some "http"
+          networkProtocolVersion := some "1.1"
+          urlTemplate := some route }
+      let contextAttrs : Otel.Attributes := [
+        (Otel.Conventions.urlScheme, Otel.Value.string "https"),
+        (Otel.Conventions.serverAddress, Otel.Value.string "api.example.com"),
+        (Otel.Conventions.serverPort, Otel.Value.int 443),
+        (Otel.Conventions.networkProtocolName, Otel.Value.string "http"),
+        (Otel.Conventions.networkProtocolVersion, Otel.Value.string "1.1"),
+        (Otel.Conventions.urlTemplate, Otel.Value.string "/orders/{id}")
+      ]
+      Otel.Observer.recordMetric observer
+        (.bodySize .server .request "POST" (some route) (some 201) 1024 http
+          (some "timeout"))
+      Otel.Observer.recordMetric observer
+        (.bodySize .server .response "POST" (some route) (some 201) 2048 http)
+      Otel.Observer.recordMetric observer
+        (.bodySize .client .request "GET" none none 512 http)
+      Otel.Observer.recordMetric observer
+        (.bodySize .client .response "GET" none (some 200) 4096)
+      checkEq h "OBS5 bodySize updates total metric atomics"
+        (← p.meter.records.get) 6
+      let histograms ← p.meter.histogramRecords.get
+      checkEq h "OBS5 bodySize records four histograms" histograms.length 6
+      match histograms.drop 2 with
+      | [(serverReqName, serverReqBytes, serverReqAttrs),
+         (serverRespName, serverRespBytes, serverRespAttrs),
+         (clientReqName, clientReqBytes, clientReqAttrs),
+         (clientRespName, clientRespBytes, clientRespAttrs)] => do
+          checkEq h "OBS5 server request body instrument"
+            serverReqName "http.server.request.body.size"
+          checkEq h "OBS5 server request body bytes" serverReqBytes 1024.0
+          checkEq h "OBS5 server request body bounded attrs" serverReqAttrs
+            ([
+              (Otel.Conventions.httpRequestMethod, Otel.Value.string "POST"),
+              (Otel.Conventions.httpRoute, Otel.Value.string "/orders/{id}"),
+              (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 201)
+            ] ++ contextAttrs ++
+            [(Otel.Conventions.errorType, Otel.Value.string "timeout")])
+          checkEq h "OBS5 server response body instrument"
+            serverRespName "http.server.response.body.size"
+          checkEq h "OBS5 server response body bytes" serverRespBytes 2048.0
+          checkEq h "OBS5 server response body bounded attrs" serverRespAttrs
+            ([
+              (Otel.Conventions.httpRequestMethod, Otel.Value.string "POST"),
+              (Otel.Conventions.httpRoute, Otel.Value.string "/orders/{id}"),
+              (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 201)
+            ] ++ contextAttrs)
+          checkEq h "OBS5 client request body instrument"
+            clientReqName "http.client.request.body.size"
+          checkEq h "OBS5 client request body bytes" clientReqBytes 512.0
+          checkEq h "OBS5 client request body bounded attrs" clientReqAttrs
+            ((Otel.Conventions.httpRequestMethod, Otel.Value.string "GET") :: contextAttrs)
+          checkEq h "OBS5 client response body instrument"
+            clientRespName "http.client.response.body.size"
+          checkEq h "OBS5 client response body bytes" clientRespBytes 4096.0
+          checkEq h "OBS5 client response body bounded attrs" clientRespAttrs
+            [(Otel.Conventions.httpRequestMethod, Otel.Value.string "GET"),
+             (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 200)]
+      | _ => check h "OBS5 bodySize four histogram records present" false (s!"got {histograms.length} records")
+
+      Otel.Observer.recordMetric observer (.activeRequests .server 2)
+      Otel.Observer.recordMetric observer (.activeRequests .client (-1))
+      Otel.Observer.recordMetric observer
+        (.activeRequests .server 1 (method? := some "GET") (route? := some route)
+          (http := http))
+      Otel.Observer.recordMetric observer
+        (.activeRequests .client (-1)
+          (http := { networkProtocolName := some "h2" }))
+      checkEq h "OBS5 activeRequests up-down probe records bounded attrs"
+        (← p.meter.activeRecords.get)
+        [(Otel.MetricNumber.int 2, ([] : Otel.Attributes)),
+         (Otel.MetricNumber.int (-1), ([] : Otel.Attributes)),
+         (Otel.MetricNumber.int 1, [
+           (Otel.Conventions.httpRequestMethod, Otel.Value.string "GET"),
+           (Otel.Conventions.httpRoute, Otel.Value.string "/orders/{id}")
+         ] ++ contextAttrs),
+         (Otel.MetricNumber.int (-1), [
+           (Otel.Conventions.networkProtocolName, Otel.Value.string "h2")
+         ])]
+      checkEq h "OBS5 activeRequests updates total metric atomics"
+        (← p.meter.records.get) 10
 
   let pDisabled ← mkProbes
   let disabled ← Otel.Observer.withTelemetry pDisabled.telemetry
@@ -891,16 +983,23 @@ private def checkObs5 (h : Harness) : IO Unit := do
     (← pDisabled.meter.factories.get) 0
   checkEq h "OBS5 disabled construction factory log empty"
     (← pDisabled.meter.factoryLog.get).length 0
-  Otel.Observer.recordMetric disabled (.requestCount .server "GET" route? (some 200))
   Otel.Observer.recordMetric disabled
     (.requestDuration .server "GET" route? (some 200) 1.0)
+  Otel.Observer.recordMetric disabled
+    (.bodySize .server .request "GET" route? (some 200) 10)
+  Otel.Observer.recordMetric disabled
+    (.bodySize .server .response "GET" route? (some 200) 10)
+  Otel.Observer.recordMetric disabled
+    (.bodySize .client .request "GET" route? (some 200) 10)
+  Otel.Observer.recordMetric disabled
+    (.bodySize .client .response "GET" route? (some 200) 10)
   Otel.Observer.recordMetric disabled (.activeRequests .server 1)
   checkEq h "OBS5 disabled recordMetric atomics are 0"
     (← pDisabled.meter.records.get) 0
   checkEq h "OBS5 disabled counter records are 0"
     (← pDisabled.meter.counterRecords.get).length 0
-  checkEq h "OBS5 disabled duration records are 0"
-    (← pDisabled.meter.durationRecords.get).length 0
+  checkEq h "OBS5 disabled histogram records are 0"
+    (← pDisabled.meter.histogramRecords.get).length 0
   checkEq h "OBS5 disabled active records are 0"
     (← pDisabled.meter.activeRecords.get).length 0
 
@@ -921,8 +1020,8 @@ private def checkObs5 (h : Harness) : IO Unit := do
     (← pUnsampled.meter.records.get) 0
   checkEq h "OBS5 unsampled request counter records are 0"
     (← pUnsampled.meter.counterRecords.get).length 0
-  checkEq h "OBS5 unsampled request duration records are 0"
-    (← pUnsampled.meter.durationRecords.get).length 0
+  checkEq h "OBS5 unsampled request histogram records are 0"
+    (← pUnsampled.meter.histogramRecords.get).length 0
 
   let pNonRec ← mkProbes 0 1_000_000
   pNonRec.tracer.nonRecording.set true
@@ -934,8 +1033,8 @@ private def checkObs5 (h : Harness) : IO Unit := do
     (← pNonRec.meter.records.get) 0
   checkEq h "OBS5 non-recording span counter records are 0"
     (← pNonRec.meter.counterRecords.get).length 0
-  checkEq h "OBS5 non-recording span duration records are 0"
-    (← pNonRec.meter.durationRecords.get).length 0
+  checkEq h "OBS5 non-recording span histogram records are 0"
+    (← pNonRec.meter.histogramRecords.get).length 0
 
   let pRaw ← mkProbes 0 1_000_000
   let observerRaw ← observerFor pRaw (slowThresholdMs := 10)
@@ -943,24 +1042,34 @@ private def checkObs5 (h : Harness) : IO Unit := do
   let rawSpan ← Otel.Observer.startServerSpan observerRaw
     { method := "GET", route? := rawRoute? }
   Otel.Observer.endSpan rawSpan { statusCode := some 500 }
-  let rawCounts ← pRaw.meter.counterRecords.get
-  match rawCounts with
-  | [(_, attrs)] => do
-      checkEq h "OBS5 raw path count attrs omit route"
-        (Otel.Attributes.find? attrs Otel.Conventions.httpRoute)
-        (none : Option Otel.Value)
-      check h "OBS5 raw path never in count attrs"
-        (!attributesHaveSubstring attrs "/orders/42")
-  | _ => check h "OBS5 raw path count record present" false s!"got {rawCounts.length} records"
-  let rawDurations ← pRaw.meter.durationRecords.get
-  match rawDurations with
-  | [(_, attrs)] => do
+  Otel.Observer.recordMetric observerRaw
+    (.bodySize .server .request "GET" none (some 500) 10)
+  let rawHistograms ← pRaw.meter.histogramRecords.get
+  checkEq h "OBS5 raw path records duration and body-size histograms"
+    rawHistograms.length 2
+  match rawHistograms with
+  | [(durationName, durationValue, durationAttrs),
+     (bodyName, bodyValue, bodyAttrs)] => do
+      checkEq h "OBS5 raw path duration instrument name" durationName
+        "http.server.request.duration"
+      checkEq h "OBS5 raw path duration value" durationValue
+        (durationSecondsOf 1_000_000)
       checkEq h "OBS5 raw path duration attrs omit route"
-        (Otel.Attributes.find? attrs Otel.Conventions.httpRoute)
+        (Otel.Attributes.find? durationAttrs Otel.Conventions.httpRoute)
         (none : Option Otel.Value)
       check h "OBS5 raw path never in duration attrs"
-        (!attributesHaveSubstring attrs "/orders/42")
-  | _ => check h "OBS5 raw path duration record present" false s!"got {rawDurations.length} records"
+        (!attributesHaveSubstring durationAttrs "/orders/42")
+      checkEq h "OBS5 raw path body-size instrument name" bodyName
+        "http.server.request.body.size"
+      checkEq h "OBS5 raw path body-size value" bodyValue 10.0
+      checkEq h "OBS5 raw path body-size attrs omit route"
+        (Otel.Attributes.find? bodyAttrs Otel.Conventions.httpRoute)
+        (none : Option Otel.Value)
+      check h "OBS5 raw path never in body-size attrs"
+        (!attributesHaveSubstring bodyAttrs "/orders/42")
+  | _ => check h "OBS5 raw path histogram records present" false (s!"got {rawHistograms.length} records")
+  checkEq h "OBS5 raw path records no counter events"
+    (← pRaw.meter.counterRecords.get).length 0
 
 private def checkObs6 (h : Harness) : IO Unit := do
   let pGate ← mkProbes 0 1_000_000
@@ -987,8 +1096,8 @@ private def checkObs6 (h : Harness) : IO Unit := do
   let pUnsampled ← mkProbes 0 1_000_000
   let observerUnsampled ← observerFor pUnsampled (slowThresholdMs := 10)
   let factoriesBefore ← pUnsampled.meter.factories.get
-  checkEq h "OBS6 enabled construction creates six instruments before unsampled work"
-    factoriesBefore 6
+  checkEq h "OBS6 enabled construction creates eight instruments before unsampled work"
+    factoriesBefore 8
   let route? ← adapterRoute? pUnsampled observerUnsampled
     (some unsampledParent) "/orders/{id}"
   check h "OBS6 unsampled adapter gate returns no route" route?.isNone
@@ -1017,8 +1126,8 @@ private def checkObs6 (h : Harness) : IO Unit := do
   pNonRec.tracer.nonRecording.set true
   let observerNonRec ← observerFor pNonRec (slowThresholdMs := 10)
   let nonRecFactories ← pNonRec.meter.factories.get
-  checkEq h "OBS6 non-recording branch construction creates six instruments"
-    nonRecFactories 6
+  checkEq h "OBS6 non-recording branch construction creates eight instruments"
+    nonRecFactories 8
   let nonRecRoute? ← adapterRoute? pNonRec observerNonRec none "/orders/{id}"
   check h "OBS6 sampled-eligible root formats route" nonRecRoute?.isSome
   let nonRecSpan ← Otel.Observer.startServerSpan observerNonRec
@@ -1216,6 +1325,24 @@ private def checkObs7 (h : Harness) : IO Unit := do
     "Logging: ending a recording span emits a `.error` log with body `\"request failed\"` when the end record carries `error?` or a status code of at least 500"
   obs7Contains h "OBS7 main section binds W3C helper delegation" mainNorm
     "W3C helpers: `Observer.extractSpanContext` and `Observer.injectSpanContext` delegate to the existing `Otel.LeanIn` propagation helpers"
+  obs7Contains h "OBS7 main section binds logical span lifetime, transferred body bytes and no TTFT field" mainNorm
+    "One span represents one logical request or call and ends at terminal completion, cancellation or failure, not when response headers arrive; body-size observations record payload bytes actually transferred excluding headers (when known, including observed bytes of streamed or aborted bodies), never a buffered or declared size. No first-byte/TTFT semconv field is recorded."
+  obs7Contains h "OBS7 main section binds typed span HTTP context and finish fields" mainNorm
+    "Typed span context: `ServerStart`, `ClientStart` and `SpanEnd` gain `http : HttpContext` with optional `urlScheme`, `serverAddress`, `serverPort`, `networkProtocolName`, `networkProtocolVersion` and `urlTemplate : Option RouteTemplate` fields; start records typed context through `Conventions`, end records finish-only context fields plus nonempty `error.type` and client-only positive `http.request.resend_count`, then explicit attributes."
+  obs7Contains h "OBS7 main section binds client resend count with no redirect or retry metric" mainNorm
+    "A single logical client span carries optional `http.request.resend_count` for resends, and no redirect or retry metric is invented."
+  obs7Contains h "OBS7 main section binds new Conventions keys and parse error value" mainNorm
+    "`Conventions.urlTemplate`, `Conventions.httpRequestResendCount` and `Conventions.httpParseError` expose these bounded keys and value."
+  obs7Contains h "OBS7 main section binds eight semconv instruments and removed request count" mainNorm
+    "Enabled construction creates eight instruments: `http.server.request.duration` and `http.client.request.duration` histograms with unit `s`; `http.server.active_requests` and `http.client.active_requests` up-down counters with unit `{request}`; and `http.server.request.body.size`, `http.server.response.body.size`, `http.client.request.body.size` and `http.client.response.body.size` histograms with unit `By`. There is no requestCount constructor and no `http.*.request.count` counters: request count is the duration histogram count."
+  obs7Contains h "OBS7 main section binds bounded metric attributes and no raw paths" mainNorm
+    "Attributes are bounded semconv only: `http.request.method`, optional `http.route`, optional `http.response.status_code`, typed context attributes (`url.scheme`, `server.address`, `server.port`, `network.protocol.name`, `network.protocol.version`, `url.template` from `RouteTemplate`), and optional `error.type`; raw paths, `url.path`, `url.full` and `url.query` are never recorded."
+  obs7Contains h "OBS7 main section binds auto duration in seconds and log duration_ms" mainNorm
+    "Ending a recording span issues only the duration update in seconds; slow and error logs keep `duration_ms`."
+  obs7Contains h "OBS7 main section binds parse refusal contract" mainNorm
+    "Parse refusal: `Observer.parseRefusalStart` and `Observer.parseRefusalEnd` model requests whose target could not be parsed with method `_OTHER`, no route or raw path, status 400, `error.type=http.parse_error` (`Conventions.httpParseError`), a default `request parse refused` message, and the normal error status and error log body `request failed`."
+  obs7Contains h "OBS7 main section binds intentional unreleased v0.4.0 API breaks" mainNorm
+    "Intentional API breaks (unreleased v0.4.0): `MetricUpdate.requestCount` and the `http.server.request.count`/`http.client.request.count` counters are removed; `requestDuration`'s `durationMs` parameter is renamed `durationSeconds` and its unit changes from `ms` to `s`; the active-requests unit changes from `1` to `{request}`; enabled `withTelemetry` construction creates eight instruments instead of six."
 
   check h "OBS7 sc-http-lean wiring subsection exists and nonempty"
     (wiringSection?.isSome && !wiringNorm.isEmpty)
@@ -1252,6 +1379,895 @@ private def checkObs7 (h : Harness) : IO Unit := do
   obs7Contains h "OBS7 README API root public import list binds Otel.Observer" preambleNorm
     "The API package's root module `Otel` publicly imports only API modules (`Otel.Value`, `Otel.TraceContext`, `Otel.Clock`, `Otel.Data`, `Otel.Conventions`, `Otel.Global`, `Otel.Telemetry`, `Otel.Span`, `Otel.Tracer`, `Otel.Log`, `Otel.Metrics`, `Otel.Observer` and `Otel.LeanIn`);"
 
+private def checkObs8a (h : Harness) : IO Unit := do
+  let p ← mkProbes 0 1_000_000
+  let observer ← observerFor p (slowThresholdMs := 10)
+  let calls ← p.meter.factoryLog.get
+  checkEq h "OBS8a duration histogram factory units are s"
+    ((calls.filter (fun c => c.name.endsWith "request.duration")).map
+      (fun c => c.unit))
+    ["s", "s"]
+  checkEq h "OBS8a active upDownCounter factory units are {request}"
+    ((calls.filter (fun c => c.name.endsWith "active_requests")).map
+      (fun c => c.unit))
+    ["{request}", "{request}"]
+  checkEq h "OBS8a no counter factories are created"
+    (calls.filter (fun c => c.kind == "counter")).length 0
+  checkEq h "OBS8a no request.count instruments are created"
+    (calls.filter (fun c => c.name.endsWith "request.count")).length 0
+  checkEq h "OBS8a no http request.count factory names"
+    (calls.filter (fun c =>
+      c.name == "http.server.request.count" || c.name == "http.client.request.count")).length 0
+  check h "OBS8a control probe observed existing duration/active factories"
+    ((calls.filter (fun c => c.name == "http.server.request.duration")).length == 1 &&
+     (calls.filter (fun c => c.name == "http.server.active_requests")).length == 1)
+  let route? := Otel.Observer.RouteTemplate.parse? "/orders/{id}"
+  check h "OBS8a control route fixture parses" route?.isSome
+  match route? with
+  | none => check h "OBS8a route fixture present" false "parse? returned none"
+  | some route => do
+      let serverSpan ← Otel.Observer.startServerSpan observer
+        { method := "GET", route? := some route }
+      Otel.Observer.endSpan serverSpan { statusCode := some 200 }
+      checkEq h "OBS8a server end records duration only"
+        (← p.meter.records.get) 1
+      checkEq h "OBS8a server end records no counters"
+        (← p.meter.counterRecords.get).length 0
+      checkEq h "OBS8a request count equals duration histogram observation count"
+        (← p.meter.records.get) (← p.meter.histogramRecords.get).length
+      checkEq h "OBS8a server duration observation count"
+        (← p.meter.histogramRecords.get).length 1
+      let expectedAttrs : Otel.Attributes := [
+        (Otel.Conventions.httpRequestMethod, Otel.Value.string "GET"),
+        (Otel.Conventions.httpRoute, Otel.Value.string "/orders/{id}"),
+        (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 200)
+      ]
+      let serverHistograms ← p.meter.histogramRecords.get
+      match serverHistograms with
+      | [(name, value, attrs)] => do
+          checkEq h "OBS8a server duration instrument name" name
+            "http.server.request.duration"
+          checkEq h "OBS8a server duration value is seconds" value
+            (durationSecondsOf 1_000_000)
+          checkEq h "OBS8a server duration attrs" attrs expectedAttrs
+      | _ => do
+          check h "OBS8a server duration observation present" false
+            (s!"got {serverHistograms.length} records")
+
+      let secondSpan ← Otel.Observer.startServerSpan observer
+        { method := "GET", route? := some route }
+      Otel.Observer.endSpan secondSpan { statusCode := some 201 }
+      checkEq h "OBS8a two ended requests yield two duration observations and two atomics"
+        ((← p.meter.records.get), (← p.meter.histogramRecords.get).length,
+         (← p.meter.counterRecords.get).length)
+        (2, 2, 0)
+
+      let clientSpan ← Otel.Observer.startClientSpan observer { method := "POST" }
+      Otel.Observer.endSpan clientSpan { statusCode := some 204 }
+      checkEq h "OBS8a client end adds one duration observation"
+        (← p.meter.records.get) 3
+      checkEq h "OBS8a client end records no counters"
+        (← p.meter.counterRecords.get).length 0
+      let expectedClientAttrs : Otel.Attributes := [
+        (Otel.Conventions.httpRequestMethod, Otel.Value.string "POST"),
+        (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 204)
+      ]
+      match (← p.meter.histogramRecords.get).reverse with
+      | (name, value, attrs) :: _ => do
+          checkEq h "OBS8a client duration instrument name" name
+            "http.client.request.duration"
+          checkEq h "OBS8a client duration value is seconds" value
+            (durationSecondsOf 1_000_000)
+          checkEq h "OBS8a client duration attrs" attrs expectedClientAttrs
+      | [] => check h "OBS8a client duration observation present" false "no records"
+
+      Otel.Observer.recordMetric observer (.activeRequests .server 2)
+      Otel.Observer.recordMetric observer (.activeRequests .client (-1))
+      checkEq h "OBS8a active requests legacy form records empty attributes"
+        (← p.meter.activeRecords.get)
+        [(Otel.MetricNumber.int 2, ([] : Otel.Attributes)),
+         (Otel.MetricNumber.int (-1), ([] : Otel.Attributes))]
+
+private def checkObs8b (h : Harness) : IO Unit := do
+  let expectedFactories : List (String × String) := [
+    ("histogram", "http.server.request.duration"),
+    ("histogram", "http.client.request.duration"),
+    ("upDownCounter", "http.server.active_requests"),
+    ("upDownCounter", "http.client.active_requests"),
+    ("histogram", "http.server.request.body.size"),
+    ("histogram", "http.server.response.body.size"),
+    ("histogram", "http.client.request.body.size"),
+    ("histogram", "http.client.response.body.size")
+  ]
+  let p ← mkProbes 0 1_000_000
+  let observer ← observerFor p (slowThresholdMs := 10)
+  checkEq h "OBS8b enabled construction meter factory count"
+    (← p.meter.factories.get) 8
+  let calls ← p.meter.factoryLog.get
+  checkEq h "OBS8b enabled construction factory kinds and names"
+    (calls.map (fun c => (c.kind, c.name))) expectedFactories
+  checkEq h "OBS8b body-size histogram factory units are By"
+    ((calls.filter (fun c => c.name.endsWith "body.size")).map (fun c => c.unit))
+    ["By", "By", "By", "By"]
+  checkEq h "OBS8b no counter factories and no request.count names"
+    ((calls.filter (fun c => c.kind == "counter")).length,
+     (calls.filter (fun c => c.name.endsWith "request.count")).length)
+    (0, 0)
+  checkEq h "OBS8b url.template convention key"
+    (Otel.Conventions.urlTemplate) "url.template"
+  let route? := Otel.Observer.RouteTemplate.parse? "/orders/{id}"
+  check h "OBS8b route fixture parses" route?.isSome
+  match route? with
+  | none => check h "OBS8b route fixture present" false "parse? returned none"
+  | some route => do
+      let http : Otel.Observer.HttpContext :=
+        { urlScheme := some "https"
+          serverAddress := some "api.example.com"
+          serverPort := some 443
+          networkProtocolName := some "http"
+          networkProtocolVersion := some "1.1"
+          urlTemplate := some route }
+      let contextAttrs : Otel.Attributes := [
+        (Otel.Conventions.urlScheme, Otel.Value.string "https"),
+        (Otel.Conventions.serverAddress, Otel.Value.string "api.example.com"),
+        (Otel.Conventions.serverPort, Otel.Value.int 443),
+        (Otel.Conventions.networkProtocolName, Otel.Value.string "http"),
+        (Otel.Conventions.networkProtocolVersion, Otel.Value.string "1.1"),
+        (Otel.Conventions.urlTemplate, Otel.Value.string "/orders/{id}")
+      ]
+      Otel.Observer.recordMetric observer
+        (.requestDuration .server "PUT" (some route) (some 202) 0.25 http)
+      Otel.Observer.recordMetric observer
+        (.requestDuration .server "GET" none (some 200) 1.5)
+      let durationHistograms ← p.meter.histogramRecords.get
+      match durationHistograms with
+      | [(firstName, firstValue, firstAttrs),
+         (secondName, secondValue, secondAttrs)] => do
+          checkEq h "OBS8b first requestDuration instrument name"
+            firstName "http.server.request.duration"
+          checkEq h "OBS8b first requestDuration value is recorded seconds"
+            firstValue 0.25
+          checkEq h "OBS8b first requestDuration bounded attrs" firstAttrs
+            ([
+              (Otel.Conventions.httpRequestMethod, Otel.Value.string "PUT"),
+              (Otel.Conventions.httpRoute, Otel.Value.string "/orders/{id}"),
+              (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 202)
+            ] ++ contextAttrs)
+          checkEq h "OBS8b second requestDuration instrument name"
+            secondName "http.server.request.duration"
+          checkEq h "OBS8b second requestDuration value is recorded seconds"
+            secondValue 1.5
+          checkEq h "OBS8b second requestDuration default attrs" secondAttrs
+            [(Otel.Conventions.httpRequestMethod, Otel.Value.string "GET"),
+             (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 200)]
+      | _ => do
+          check h "OBS8b requestDuration two observations" false
+            (s!"got {durationHistograms.length} records")
+
+      Otel.Observer.recordMetric observer (.activeRequests .server 2)
+      Otel.Observer.recordMetric observer (.activeRequests .client (-1))
+      Otel.Observer.recordMetric observer
+        (.activeRequests .server 1 (method? := some "GET") (route? := some route)
+          (http := http))
+      Otel.Observer.recordMetric observer
+        (.activeRequests .client (-1)
+          (http := { networkProtocolName := some "h2" }))
+      checkEq h "OBS8b activeRequests legacy defaults and typed bounded attrs"
+        (← p.meter.activeRecords.get)
+        [(Otel.MetricNumber.int 2, ([] : Otel.Attributes)),
+         (Otel.MetricNumber.int (-1), ([] : Otel.Attributes)),
+         (Otel.MetricNumber.int 1, [
+           (Otel.Conventions.httpRequestMethod, Otel.Value.string "GET"),
+           (Otel.Conventions.httpRoute, Otel.Value.string "/orders/{id}")
+         ] ++ contextAttrs),
+         (Otel.MetricNumber.int (-1), [
+           (Otel.Conventions.networkProtocolName, Otel.Value.string "h2")
+         ])]
+
+      let recordsBeforeBody ← p.meter.records.get
+      let histBeforeBody := (← p.meter.histogramRecords.get).length
+      Otel.Observer.recordMetric observer
+        (.bodySize .server .request "POST" (some route) (some 201) 1024 http)
+      checkEq h "OBS8b server request body emits one observation"
+        ((← p.meter.records.get), (← p.meter.histogramRecords.get).length)
+        (recordsBeforeBody + 1, histBeforeBody + 1)
+      match (← p.meter.histogramRecords.get).reverse with
+      | (name, value, attrs) :: _ => do
+          checkEq h "OBS8b server request body instrument" name
+            "http.server.request.body.size"
+          checkEq h "OBS8b server request body bytes" value 1024.0
+          checkEq h "OBS8b server request body bounded attrs" attrs
+            ([
+              (Otel.Conventions.httpRequestMethod, Otel.Value.string "POST"),
+              (Otel.Conventions.httpRoute, Otel.Value.string "/orders/{id}"),
+              (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 201)
+            ] ++ contextAttrs)
+          checkEq h "OBS8b url.template attribute binds route value"
+            (Otel.Attributes.find? attrs Otel.Conventions.urlTemplate ==
+              some (Otel.Value.string "/orders/{id}") &&
+             Otel.Attributes.find? attrs Otel.Conventions.urlTemplate ==
+              some (Otel.Value.string route.value))
+            true
+      | [] => check h "OBS8b server request body observation present" false "no records"
+
+      Otel.Observer.recordMetric observer
+        (.bodySize .server .response "POST" (some route) (some 201) 2048 http)
+      checkEq h "OBS8b server response body emits one observation"
+        ((← p.meter.records.get), (← p.meter.histogramRecords.get).length)
+        (recordsBeforeBody + 2, histBeforeBody + 2)
+      match (← p.meter.histogramRecords.get).reverse with
+      | (name, value, attrs) :: _ => do
+          checkEq h "OBS8b server response body instrument" name
+            "http.server.response.body.size"
+          checkEq h "OBS8b server response body bytes" value 2048.0
+          checkEq h "OBS8b server response body bounded attrs" attrs
+            ([
+              (Otel.Conventions.httpRequestMethod, Otel.Value.string "POST"),
+              (Otel.Conventions.httpRoute, Otel.Value.string "/orders/{id}"),
+              (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 201)
+            ] ++ contextAttrs)
+      | [] => check h "OBS8b server response body observation present" false "no records"
+
+      Otel.Observer.recordMetric observer
+        (.bodySize .client .request "GET" none none 512 http)
+      checkEq h "OBS8b client request body emits one observation"
+        ((← p.meter.records.get), (← p.meter.histogramRecords.get).length)
+        (recordsBeforeBody + 3, histBeforeBody + 3)
+      match (← p.meter.histogramRecords.get).reverse with
+      | (name, value, attrs) :: _ => do
+          checkEq h "OBS8b client request body instrument" name
+            "http.client.request.body.size"
+          checkEq h "OBS8b client request body bytes" value 512.0
+          checkEq h "OBS8b client request body bounded attrs" attrs
+            ((Otel.Conventions.httpRequestMethod, Otel.Value.string "GET") :: contextAttrs)
+      | [] => check h "OBS8b client request body observation present" false "no records"
+
+      Otel.Observer.recordMetric observer
+        (.bodySize .client .response "GET" none (some 200) 4096)
+      checkEq h "OBS8b client response body emits one observation"
+        ((← p.meter.records.get), (← p.meter.histogramRecords.get).length)
+        (recordsBeforeBody + 4, histBeforeBody + 4)
+      match (← p.meter.histogramRecords.get).reverse with
+      | (name, value, attrs) :: _ => do
+          checkEq h "OBS8b client response body instrument" name
+            "http.client.response.body.size"
+          checkEq h "OBS8b client response body bytes" value 4096.0
+          checkEq h "OBS8b client response body bounded attrs" attrs
+            [(Otel.Conventions.httpRequestMethod, Otel.Value.string "GET"),
+             (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 200)]
+      | [] => check h "OBS8b client response body observation present" false "no records"
+      checkEq h "OBS8b bodySize updates record no counters"
+        (← p.meter.counterRecords.get).length 0
+      checkEq h "OBS8b bodySize updates record no active changes"
+        (← p.meter.activeRecords.get).length 4
+      checkEq h "OBS8b bodySize updates record no gauges"
+        (← p.meter.gaugeRecords.get).length 0
+
+      let rawRoute? ← adapterRoute? p observer none "/orders/42"
+      check h "OBS8b raw path route is none" rawRoute?.isNone
+      Otel.Observer.recordMetric observer
+        (.bodySize .server .request "GET" rawRoute? (some 500) 10)
+      match (← p.meter.histogramRecords.get).reverse with
+      | (name, value, rawAttrs) :: _ => do
+          checkEq h "OBS8b raw path body instrument" name
+            "http.server.request.body.size"
+          checkEq h "OBS8b raw path body bytes" value 10.0
+          checkEq h "OBS8b raw path bounded attrs" rawAttrs
+            [(Otel.Conventions.httpRequestMethod, Otel.Value.string "GET"),
+             (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 500)]
+          check h "OBS8b raw path absent from all attrs"
+            (!attributesHaveSubstring rawAttrs "/orders/42")
+          checkEq h "OBS8b raw path omits url.path"
+            (Otel.Attributes.find? rawAttrs Otel.Conventions.urlPath)
+            (none : Option Otel.Value)
+          checkEq h "OBS8b raw path omits url.full"
+            (Otel.Attributes.find? rawAttrs Otel.Conventions.urlFull)
+            (none : Option Otel.Value)
+          checkEq h "OBS8b raw path omits url.query"
+            (Otel.Attributes.find? rawAttrs Otel.Conventions.urlQuery)
+            (none : Option Otel.Value)
+      | [] => check h "OBS8b raw path body observation present" false "no records"
+
+      let pDisabled ← mkProbes
+      let disabled ← Otel.Observer.withTelemetry pDisabled.telemetry
+        { enabled := false, clock := pDisabled.clock }
+      Otel.Observer.recordMetric disabled
+        (.requestDuration .server "GET" (some route) (some 200) 1.0 http)
+      Otel.Observer.recordMetric disabled
+        (.bodySize .server .request "POST" (some route) (some 201) 1024 http)
+      Otel.Observer.recordMetric disabled
+        (.bodySize .server .response "POST" (some route) (some 201) 2048 http)
+      Otel.Observer.recordMetric disabled
+        (.bodySize .client .request "GET" none none 512 http)
+      Otel.Observer.recordMetric disabled
+        (.bodySize .client .response "GET" none (some 200) 4096 http)
+      checkEq h "OBS8b disabled construction creates zero factories"
+        (← pDisabled.meter.factories.get) 0
+      checkEq h "OBS8b disabled bodySize/histogram records are zero"
+        ((← pDisabled.meter.records.get),
+         (← pDisabled.meter.histogramRecords.get).length,
+         (← pDisabled.meter.counterRecords.get).length)
+        (0, 0, 0)
+
+private def checkObs9 (h : Harness) : IO Unit := do
+  checkEq h "OBS9 http.request.resend_count convention key"
+    Otel.Conventions.httpRequestResendCount "http.request.resend_count"
+  checkEq h "OBS9 http.parse_error convention key"
+    Otel.Conventions.httpParseError "http.parse_error"
+  let route? := Otel.Observer.RouteTemplate.parse? "/orders/{id}"
+  check h "OBS9 route fixture parses" route?.isSome
+  match route? with
+  | none => check h "OBS9 route fixture present" false "parse? returned none"
+  | some route => do
+      let contextAttrs : Otel.Attributes := [
+        (Otel.Conventions.urlScheme, Otel.Value.string "https"),
+        (Otel.Conventions.serverAddress, Otel.Value.string "api.example.com"),
+        (Otel.Conventions.serverPort, Otel.Value.int 443),
+        (Otel.Conventions.networkProtocolName, Otel.Value.string "http"),
+        (Otel.Conventions.networkProtocolVersion, Otel.Value.string "1.1"),
+        (Otel.Conventions.urlTemplate, Otel.Value.string "/orders/{id}")
+      ]
+      let fullHttp : Otel.Observer.HttpContext :=
+        { urlScheme := some "https"
+          serverAddress := some "api.example.com"
+          serverPort := some 443
+          networkProtocolName := some "http"
+          networkProtocolVersion := some "1.1"
+          urlTemplate := some route }
+      let mergedContextAttrs : Otel.Attributes := [
+        (Otel.Conventions.urlScheme, Otel.Value.string "https"),
+        (Otel.Conventions.serverAddress, Otel.Value.string "api.example.com"),
+        (Otel.Conventions.serverPort, Otel.Value.int 8443),
+        (Otel.Conventions.networkProtocolName, Otel.Value.string "http"),
+        (Otel.Conventions.networkProtocolVersion, Otel.Value.string "2"),
+        (Otel.Conventions.urlTemplate, Otel.Value.string "/orders/{id}")
+      ]
+      -- 1. Constants and start-time typed context
+      let pStart ← mkProbes 0 1_000_000
+      let observerStart ← observerFor pStart (slowThresholdMs := 10)
+      let serverSpan ← Otel.Observer.startServerSpan observerStart
+        { method := "GET", route? := some route, http := fullHttp,
+          attributes := [("explicit.start", Otel.Value.string "s")] }
+      let clientSpan ← Otel.Observer.startClientSpan observerStart
+        { method := "POST", http := fullHttp,
+          attributes := [("explicit.client", Otel.Value.int 7)] }
+      check h "OBS9 server start span is recording" serverSpan.isRecording
+      check h "OBS9 client start span is recording" clientSpan.isRecording
+      let starts ← pStart.tracer.starts.get
+      checkEq h "OBS9 start records count" starts.length 2
+      match starts with
+      | [serverRecord, clientRecord] => do
+          checkEq h "OBS9 server start name" serverRecord.name "GET /orders/{id}"
+          checkEq h "OBS9 server start kind" serverRecord.kind Otel.SpanKind.server
+          checkEq h "OBS9 server start typed context attrs and explicit order"
+            serverRecord.attributes
+            ([(Otel.Conventions.httpRequestMethod, Otel.Value.string "GET"),
+              (Otel.Conventions.httpRoute, Otel.Value.string "/orders/{id}")] ++
+             contextAttrs ++ [("explicit.start", Otel.Value.string "s")])
+          check h "OBS9 server start url.template binds route value"
+            (Otel.Attributes.find? serverRecord.attributes Otel.Conventions.urlTemplate ==
+              some (Otel.Value.string "/orders/{id}") &&
+             Otel.Attributes.find? serverRecord.attributes Otel.Conventions.urlTemplate ==
+              some (Otel.Value.string route.value))
+          check h "OBS9 server start omits raw path keys"
+            (Otel.Attributes.find? serverRecord.attributes Otel.Conventions.urlPath == none &&
+             Otel.Attributes.find? serverRecord.attributes Otel.Conventions.urlFull == none &&
+             Otel.Attributes.find? serverRecord.attributes Otel.Conventions.urlQuery == none)
+          checkEq h "OBS9 client start name" clientRecord.name "HTTP POST"
+          checkEq h "OBS9 client start kind" clientRecord.kind Otel.SpanKind.client
+          checkEq h "OBS9 client start typed context attrs and explicit order"
+            clientRecord.attributes
+            ([(Otel.Conventions.httpRequestMethod, Otel.Value.string "POST")] ++
+             contextAttrs ++ [("explicit.client", Otel.Value.int 7)])
+          check h "OBS9 client start omits raw path keys"
+            (Otel.Attributes.find? clientRecord.attributes Otel.Conventions.urlPath == none &&
+             Otel.Attributes.find? clientRecord.attributes Otel.Conventions.urlFull == none &&
+             Otel.Attributes.find? clientRecord.attributes Otel.Conventions.urlQuery == none)
+          check h "OBS9 detector control finds route key"
+            ((Otel.Attributes.find?
+              [(Otel.Conventions.httpRoute, Otel.Value.string "/orders/{id}")]
+              Otel.Conventions.httpRoute).isSome)
+          check h "OBS9 detector control finds raw path marker"
+            (attributesHaveSubstring [("probe", Otel.Value.string "/orders/42")] "/orders/42")
+          check h "OBS9 detector control finds url.path key"
+            ((Otel.Attributes.find?
+              [(Otel.Conventions.urlPath, Otel.Value.string "/orders/42")]
+              Otel.Conventions.urlPath).isSome)
+          check h "OBS9 server start attrs omit raw path marker"
+            (!attributesHaveSubstring serverRecord.attributes "/orders/42")
+          check h "OBS9 client start attrs omit raw path marker"
+            (!attributesHaveSubstring clientRecord.attributes "/orders/42")
+      | _ => check h "OBS9 start records present" false (s!"expected two start records, got {starts.length}")
+
+      -- 2. Finish-only late context, merge on auto metric/log, no duplicates
+      let pMerge ← mkProbes 0 1_000_000
+      let observerMerge ← observerFor pMerge (slowThresholdMs := 10)
+      let mergeSpan ← Otel.Observer.startServerSpan observerMerge
+        { method := "GET", route? := some route,
+          http := { urlScheme := some "http", serverAddress := some "api.example.com" },
+          attributes := [("start", Otel.Value.string "x")] }
+      let mergeStarts ← pMerge.tracer.starts.get
+      match mergeStarts with
+      | [mergeStartRecord] => do
+          checkEq h "OBS9 merge start partial context and explicit order"
+            mergeStartRecord.attributes
+            [(Otel.Conventions.httpRequestMethod, Otel.Value.string "GET"),
+             (Otel.Conventions.httpRoute, Otel.Value.string "/orders/{id}"),
+             (Otel.Conventions.urlScheme, Otel.Value.string "http"),
+             (Otel.Conventions.serverAddress, Otel.Value.string "api.example.com"),
+             ("start", Otel.Value.string "x")]
+          Otel.Observer.endSpan mergeSpan
+            { statusCode := some 500, error? := some "boom",
+              http := { urlScheme := some "https", serverPort := some 8443,
+                        networkProtocolName := some "http", networkProtocolVersion := some "2",
+                        urlTemplate := some route },
+              errorType? := some "server_error",
+              attributes := [("finish", Otel.Value.string "y")] }
+          let mergeEndAttrs ← pMerge.tracer.recordedAttributes.get
+          checkEq h "OBS9 merge end recorded attrs are finish-only late context, error.type and explicit in order"
+            mergeEndAttrs
+            [(Otel.Conventions.serverPort, Otel.Value.int 8443),
+             (Otel.Conventions.networkProtocolName, Otel.Value.string "http"),
+             (Otel.Conventions.networkProtocolVersion, Otel.Value.string "2"),
+             (Otel.Conventions.urlTemplate, Otel.Value.string "/orders/{id}"),
+             (Otel.Conventions.errorType, Otel.Value.string "server_error"),
+             ("finish", Otel.Value.string "y")]
+          let combined := mergeStartRecord.attributes ++ mergeEndAttrs
+          checkEq h "OBS9 merge span context keys appear once across start and end"
+            ((combined.filter (fun p => p.1 == Otel.Conventions.urlScheme)).length,
+             (combined.filter (fun p => p.1 == Otel.Conventions.serverAddress)).length,
+             (combined.filter (fun p => p.1 == Otel.Conventions.serverPort)).length,
+             (combined.filter (fun p => p.1 == Otel.Conventions.networkProtocolName)).length,
+             (combined.filter (fun p => p.1 == Otel.Conventions.networkProtocolVersion)).length,
+             (combined.filter (fun p => p.1 == Otel.Conventions.urlTemplate)).length)
+            (1, 1, 1, 1, 1, 1)
+          checkEq h "OBS9 merge end status is error with message"
+            (← pMerge.tracer.statuses.get)
+            ([{ code := .error, message := "boom" }] : List Otel.Status)
+          let mergeHistograms ← pMerge.meter.histogramRecords.get
+          checkEq h "OBS9 merge duration metric count"
+            (mergeHistograms.length, ← pMerge.meter.records.get) (1, 1)
+          match mergeHistograms with
+          | [(mergeMetricName, mergeMetricValue, mergeMetricAttrs)] => do
+              checkEq h "OBS9 merge duration instrument" mergeMetricName
+                "http.server.request.duration"
+              checkEq h "OBS9 merge duration value seconds" mergeMetricValue
+                (durationSecondsOf 1_000_000)
+              checkEq h "OBS9 merge effective context and error.type on metric attrs"
+                mergeMetricAttrs
+                ([(Otel.Conventions.httpRequestMethod, Otel.Value.string "GET"),
+                  (Otel.Conventions.httpRoute, Otel.Value.string "/orders/{id}"),
+                  (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 500)] ++
+                 mergedContextAttrs ++
+                 [(Otel.Conventions.errorType, Otel.Value.string "server_error")])
+              let mergeLogs ← pMerge.logger.records.get
+              checkEq h "OBS9 merge error log count" mergeLogs.length 1
+              match mergeLogs with
+              | [mergeLogRecord] => do
+                  checkEq h "OBS9 merge error log body"
+                    mergeLogRecord.body (Otel.Value.string "request failed")
+                  checkEq h "OBS9 merge error log severity"
+                    mergeLogRecord.severityNumber Otel.Severity.error.number
+                  checkEq h "OBS9 merge effective context and error.type on error log attrs"
+                    mergeLogRecord.attributes
+                    ([(Otel.Conventions.httpRequestMethod, Otel.Value.string "GET"),
+                      (Otel.Conventions.httpRoute, Otel.Value.string "/orders/{id}"),
+                      (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 500)] ++
+                     mergedContextAttrs ++
+                     [(Otel.Conventions.errorType, Otel.Value.string "server_error"),
+                      ("duration_ms", Otel.Value.double (durationMsOf 1_000_000)),
+                      ("error.message", Otel.Value.string "boom")])
+                  check h "OBS9 merge start omits raw path keys"
+                    (Otel.Attributes.find? mergeStartRecord.attributes Otel.Conventions.urlPath == none &&
+                     Otel.Attributes.find? mergeStartRecord.attributes Otel.Conventions.urlFull == none &&
+                     Otel.Attributes.find? mergeStartRecord.attributes Otel.Conventions.urlQuery == none)
+                  check h "OBS9 merge end omits raw path keys"
+                    (Otel.Attributes.find? mergeEndAttrs Otel.Conventions.urlPath == none &&
+                     Otel.Attributes.find? mergeEndAttrs Otel.Conventions.urlFull == none &&
+                     Otel.Attributes.find? mergeEndAttrs Otel.Conventions.urlQuery == none)
+                  check h "OBS9 merge metric omits raw path keys"
+                    (Otel.Attributes.find? mergeMetricAttrs Otel.Conventions.urlPath == none &&
+                     Otel.Attributes.find? mergeMetricAttrs Otel.Conventions.urlFull == none &&
+                     Otel.Attributes.find? mergeMetricAttrs Otel.Conventions.urlQuery == none)
+                  check h "OBS9 merge log omits raw path keys"
+                    (Otel.Attributes.find? mergeLogRecord.attributes Otel.Conventions.urlPath == none &&
+                     Otel.Attributes.find? mergeLogRecord.attributes Otel.Conventions.urlFull == none &&
+                     Otel.Attributes.find? mergeLogRecord.attributes Otel.Conventions.urlQuery == none)
+                  check h "OBS9 merge start attrs omit raw path marker"
+                    (!attributesHaveSubstring mergeStartRecord.attributes "/orders/42")
+                  check h "OBS9 merge end attrs omit raw path marker"
+                    (!attributesHaveSubstring mergeEndAttrs "/orders/42")
+                  check h "OBS9 merge metric attrs omit raw path marker"
+                    (!attributesHaveSubstring mergeMetricAttrs "/orders/42")
+                  check h "OBS9 merge log attrs omit raw path marker"
+                    (!attributesHaveSubstring mergeLogRecord.attributes "/orders/42")
+              | _ => check h "OBS9 merge error log present" false "expected one log record"
+          | _ => check h "OBS9 merge duration metric present" false "expected one histogram record"
+      | _ => check h "OBS9 merge start record present" false "expected one start record"
+
+      -- 3a. Nonempty error.type on a non-error fast span
+      let pErrNonEmpty ← mkProbes 0 1_000_000
+      let observerErrNonEmpty ← observerFor pErrNonEmpty (slowThresholdMs := 10)
+      let spanErrNonEmpty ← Otel.Observer.startServerSpan observerErrNonEmpty { method := "GET" }
+      Otel.Observer.endSpan spanErrNonEmpty { statusCode := some 200, errorType? := some "timeout" }
+      checkEq h "OBS9 error.type nonempty recorded on end"
+        (← pErrNonEmpty.tracer.recordedAttributes.get)
+        [(Otel.Conventions.errorType, Otel.Value.string "timeout")]
+      checkEq h "OBS9 error.type is not error status alone"
+        (← pErrNonEmpty.tracer.statuses.get) ([{ code := .ok }] : List Otel.Status)
+      checkEq h "OBS9 error.type alone emits no error log"
+        (← pErrNonEmpty.logger.records.get).length 0
+      match ← pErrNonEmpty.meter.histogramRecords.get with
+      | [(_, _, attrs)] =>
+          checkEq h "OBS9 error.type included on auto duration metric" attrs
+            [(Otel.Conventions.httpRequestMethod, Otel.Value.string "GET"),
+             (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 200),
+             (Otel.Conventions.errorType, Otel.Value.string "timeout")]
+      | _ => check h "OBS9 error.type auto duration metric present" false "expected one record"
+
+      -- 3b. Empty errorType? omitted
+      let pErrEmpty ← mkProbes 0 1_000_000
+      let observerErrEmpty ← observerFor pErrEmpty (slowThresholdMs := 10)
+      let spanErrEmpty ← Otel.Observer.startServerSpan observerErrEmpty { method := "GET" }
+      Otel.Observer.endSpan spanErrEmpty
+        { statusCode := some 200, errorType? := some "",
+          attributes := [("probe", Otel.Value.string "empty")] }
+      checkEq h "OBS9 empty error.type omitted from span attrs"
+        (← pErrEmpty.tracer.recordedAttributes.get)
+        [("probe", Otel.Value.string "empty")]
+      match ← pErrEmpty.meter.histogramRecords.get with
+      | [(_, _, attrs)] =>
+          checkEq h "OBS9 empty error.type omitted from metric attrs" attrs
+            [(Otel.Conventions.httpRequestMethod, Otel.Value.string "GET"),
+             (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 200)]
+      | _ => check h "OBS9 empty error.type metric present" false "expected one record"
+      checkEq h "OBS9 empty error.type status is ok"
+        (← pErrEmpty.tracer.statuses.get) ([{ code := .ok }] : List Otel.Status)
+
+      -- 3c. Absent errorType? and error status stays driven by error? / status >= 500
+      let pErrUnset ← mkProbes 0 1_000_000
+      let observerErrUnset ← observerFor pErrUnset (slowThresholdMs := 10)
+      let spanErrUnset ← Otel.Observer.startServerSpan observerErrUnset { method := "GET" }
+      Otel.Observer.endSpan spanErrUnset {}
+      checkEq h "OBS9 no error fields gives unset status"
+        (← pErrUnset.tracer.statuses.get) ([{}] : List Otel.Status)
+      checkEq h "OBS9 no error fields records no end attrs"
+        (← pErrUnset.tracer.recordedAttributes.get) ([] : Otel.Attributes)
+      match ← pErrUnset.meter.histogramRecords.get with
+      | [(_, _, attrs)] =>
+          checkEq h "OBS9 no error fields metric attrs only method" attrs
+            [(Otel.Conventions.httpRequestMethod, Otel.Value.string "GET")]
+      | _ => check h "OBS9 no error fields metric present" false "expected one record"
+
+      let pErr400 ← mkProbes 0 1_000_000
+      let observerErr400 ← observerFor pErr400 (slowThresholdMs := 10)
+      let spanErr400 ← Otel.Observer.startServerSpan observerErr400 { method := "GET" }
+      Otel.Observer.endSpan spanErr400
+        { statusCode := some 400, errorType? := some "client_error" }
+      checkEq h "OBS9 400 with error.type is ok status"
+        (← pErr400.tracer.statuses.get) ([{ code := .ok }] : List Otel.Status)
+      checkEq h "OBS9 400 with error.type emits no error log"
+        (← pErr400.logger.records.get).length 0
+      match ← pErr400.meter.histogramRecords.get with
+      | [(_, _, attrs)] =>
+          checkEq h "OBS9 400 with error.type metric attrs include status and error.type" attrs
+            [(Otel.Conventions.httpRequestMethod, Otel.Value.string "GET"),
+             (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 400),
+             (Otel.Conventions.errorType, Otel.Value.string "client_error")]
+      | _ => check h "OBS9 400 with error.type metric present" false "expected one record"
+
+      let pErr500 ← mkProbes 0 1_000_000
+      let observerErr500 ← observerFor pErr500 (slowThresholdMs := 10)
+      let spanErr500 ← Otel.Observer.startServerSpan observerErr500 { method := "GET" }
+      Otel.Observer.endSpan spanErr500
+        { statusCode := some 500, errorType? := some "server_error" }
+      checkEq h "OBS9 500 with error.type is error status empty message"
+        (← pErr500.tracer.statuses.get) ([{ code := .error }] : List Otel.Status)
+      let err500Logs ← pErr500.logger.records.get
+      checkEq h "OBS9 500 error log count" err500Logs.length 1
+      match err500Logs with
+      | [logRecord] =>
+          checkEq h "OBS9 500 error log includes error.type and no error.message"
+            (logRecord.body, logRecord.severityNumber, logRecord.attributes)
+            (Otel.Value.string "request failed", Otel.Severity.error.number,
+             [(Otel.Conventions.httpRequestMethod, Otel.Value.string "GET"),
+              (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 500),
+              (Otel.Conventions.errorType, Otel.Value.string "server_error"),
+              ("duration_ms", Otel.Value.double (durationMsOf 1_000_000))])
+      | _ => check h "OBS9 500 error log present" false "expected one log record"
+
+      let pErrExplicit ← mkProbes 0 1_000_000
+      let observerErrExplicit ← observerFor pErrExplicit (slowThresholdMs := 10)
+      let spanErrExplicit ← Otel.Observer.startServerSpan observerErrExplicit { method := "GET" }
+      Otel.Observer.endSpan spanErrExplicit
+        { statusCode := some 200, error? := some "boom", errorType? := some "client_error" }
+      checkEq h "OBS9 explicit error message and error.type status is error with message"
+        (← pErrExplicit.tracer.statuses.get)
+        ([{ code := .error, message := "boom" }] : List Otel.Status)
+      let errExplicitLogs ← pErrExplicit.logger.records.get
+      checkEq h "OBS9 explicit error log count" errExplicitLogs.length 1
+      match errExplicitLogs with
+      | [logRecord] =>
+          checkEq h "OBS9 explicit error log includes error.message and error.type"
+            (logRecord.body, logRecord.attributes)
+            (Otel.Value.string "request failed",
+             [(Otel.Conventions.httpRequestMethod, Otel.Value.string "GET"),
+              (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 200),
+              (Otel.Conventions.errorType, Otel.Value.string "client_error"),
+              ("duration_ms", Otel.Value.double (durationMsOf 1_000_000)),
+              ("error.message", Otel.Value.string "boom")])
+      | _ => check h "OBS9 explicit error log present" false "expected one log record"
+
+      -- 3d. Slow non-error log includes supplied error.type
+      let pErrSlow ← mkProbes 0 10_000_000
+      let observerErrSlow ← observerFor pErrSlow (slowThresholdMs := 10)
+      let slowSpan ← Otel.Observer.startServerSpan observerErrSlow { method := "GET" }
+      Otel.Observer.endSpan slowSpan
+        { statusCode := some 200, errorType? := some "slow_backend" }
+      checkEq h "OBS9 slow non-error span with error.type is ok status"
+        (← pErrSlow.tracer.statuses.get) ([{ code := .ok }] : List Otel.Status)
+      checkEq h "OBS9 slow non-error span records error.type on end"
+        (← pErrSlow.tracer.recordedAttributes.get)
+        [(Otel.Conventions.errorType, Otel.Value.string "slow_backend")]
+      let slowLogs ← pErrSlow.logger.records.get
+      checkEq h "OBS9 slow non-error log count" slowLogs.length 1
+      match slowLogs with
+      | [logRecord] => do
+          checkEq h "OBS9 slow non-error log severity and body"
+            (logRecord.severityNumber, logRecord.body)
+            (Otel.Severity.warn.number, Otel.Value.string "request slow")
+          checkEq h "OBS9 slow non-error log attrs include error.type"
+            logRecord.attributes
+            [(Otel.Conventions.httpRequestMethod, Otel.Value.string "GET"),
+             (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 200),
+             (Otel.Conventions.errorType, Otel.Value.string "slow_backend"),
+             ("duration_ms", Otel.Value.double (durationMsOf 10_000_000))]
+      | _ => check h "OBS9 slow non-error log present" false "expected one log record"
+
+      -- 4. Client-only resend count and no redirect/retry instrument/metric
+      let pResend ← mkProbes 0 1_000_000
+      let observerResend ← observerFor pResend (slowThresholdMs := 10)
+      let calls ← pResend.meter.factoryLog.get
+      checkEq h "OBS9 instrument inventory remains eight" calls.length 8
+      checkEq h "OBS9 no redirect or retry instrument exists"
+        (calls.filter (fun c => c.name.contains "redirect" || c.name.contains "retry")).length 0
+      check h "OBS9 detector control finds redirect or retry marker"
+        (["http.client.redirect.count"].any
+          (fun n => n.contains "redirect" || n.contains "retry"))
+      checkEq h "OBS9 no redirect or retry factory kinds/names"
+        (calls.filter (fun c =>
+          c.name == "http.client.request.redirect" || c.name == "http.client.request.retry" ||
+            c.name.endsWith "redirect" || c.name.endsWith "retry")).length 0
+      let spanSome ← Otel.Observer.startClientSpan observerResend { method := "GET" }
+      Otel.Observer.endSpan spanSome { statusCode := some 200, resendCount? := some 2 }
+      checkEq h "OBS9 client positive resend count recorded"
+        (← pResend.tracer.recordedAttributes.get)
+        [(Otel.Conventions.httpRequestResendCount, Otel.Value.int 2)]
+      checkEq h "OBS9 client positive resend span status ok"
+        (← pResend.tracer.statuses.get) ([{ code := .ok }] : List Otel.Status)
+      checkEq h "OBS9 client positive resend records exactly one metric atomic"
+        (← pResend.meter.records.get, (← pResend.meter.histogramRecords.get).length) (1, 1)
+      match ← pResend.meter.histogramRecords.get with
+      | [(name, value, attrs)] =>
+          checkEq h "OBS9 client positive resend duration attrs omit resend count"
+            (name, value, attrs)
+            ("http.client.request.duration", durationSecondsOf 1_000_000,
+             [(Otel.Conventions.httpRequestMethod, Otel.Value.string "GET"),
+              (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 200)])
+      | _ => check h "OBS9 client positive resend duration record present" false "expected one histogram record"
+      checkEq h "OBS9 client positive resend records no counter/active/gauge side effects"
+        ((← pResend.meter.counterRecords.get).length,
+         (← pResend.meter.activeRecords.get).length,
+         (← pResend.meter.gaugeRecords.get).length)
+        (0, 0, 0)
+
+      let pResendCases ← mkProbes 0 1_000_000
+      let observerResendCases ← observerFor pResendCases (slowThresholdMs := 10)
+      let cZero ← Otel.Observer.startClientSpan observerResendCases { method := "GET" }
+      Otel.Observer.endSpan cZero
+        { statusCode := some 200, resendCount? := some 0,
+          attributes := [("keep", Otel.Value.string "zero")] }
+      let cNone ← Otel.Observer.startClientSpan observerResendCases { method := "GET" }
+      Otel.Observer.endSpan cNone { resendCount? := none }
+      let sResend ← Otel.Observer.startServerSpan observerResendCases { method := "GET" }
+      Otel.Observer.endSpan sResend
+        { resendCount? := some 3, attributes := [("server", Otel.Value.string "x")] }
+      checkEq h "OBS9 zero/none resend and server resend omit resend count and preserve explicit attrs"
+        (← pResendCases.tracer.recordedAttributes.get)
+        [("keep", Otel.Value.string "zero"), ("server", Otel.Value.string "x")]
+      checkEq h "OBS9 resend key absent across omitted cases"
+        (Otel.Attributes.find? (← pResendCases.tracer.recordedAttributes.get)
+          Otel.Conventions.httpRequestResendCount)
+        (none : Option Otel.Value)
+      checkEq h "OBS9 omitted resend cases record one duration metric each"
+        (← pResendCases.meter.records.get,
+         (← pResendCases.meter.histogramRecords.get).length) (3, 3)
+      check h "OBS9 omitted resend cases metric attrs omit resend count"
+        ((← pResendCases.meter.histogramRecords.get).all (fun (_, _, attrs) =>
+          (Otel.Attributes.find? attrs Otel.Conventions.httpRequestResendCount) ==
+            (none : Option Otel.Value)))
+
+      -- 5. Parse refusal helpers: default and custom message
+      checkEq h "OBS9 parseRefusalStart method is _OTHER"
+        (Otel.Observer.parseRefusalStart).method "_OTHER"
+      check h "OBS9 parseRefusalStart route is none"
+        (Otel.Observer.parseRefusalStart).route?.isNone
+      checkEq h "OBS9 parseRefusalStart http defaults empty"
+        (Otel.Observer.parseRefusalStart).http ({ } : Otel.Observer.HttpContext)
+      checkEq h "OBS9 parseRefusalEnd default statusCode is 400"
+        (Otel.Observer.parseRefusalEnd).statusCode (some 400)
+      checkEq h "OBS9 parseRefusalEnd default error.type is http.parse_error"
+        (Otel.Observer.parseRefusalEnd).errorType? (some "http.parse_error")
+      checkEq h "OBS9 parseRefusalEnd default error message"
+        (Otel.Observer.parseRefusalEnd).error? (some "request parse refused")
+      checkEq h "OBS9 parseRefusalEnd custom error message"
+        (Otel.Observer.parseRefusalEnd "custom refused").error? (some "custom refused")
+      checkEq h "OBS9 parseRefusalEnd custom keeps statusCode and error.type"
+        ((Otel.Observer.parseRefusalEnd "custom refused").statusCode,
+         (Otel.Observer.parseRefusalEnd "custom refused").errorType?)
+        (some 400, some "http.parse_error")
+
+      let pRefuse ← mkProbes 0 1_000_000
+      let observerRefuse ← observerFor pRefuse (slowThresholdMs := 10)
+      let refusalSpan ← Otel.Observer.startServerSpan observerRefuse
+        (Otel.Observer.parseRefusalStart)
+      Otel.Observer.endSpan refusalSpan (Otel.Observer.parseRefusalEnd)
+      let refuseStarts ← pRefuse.tracer.starts.get
+      checkEq h "OBS9 parse refusal start records one span" refuseStarts.length 1
+      match refuseStarts with
+      | [startRecord] => do
+          checkEq h "OBS9 parse refusal span name"
+            (startRecord.name, startRecord.kind) ("HTTP _OTHER", Otel.SpanKind.server)
+          checkEq h "OBS9 parse refusal start attrs only method _OTHER"
+            startRecord.attributes
+            [(Otel.Conventions.httpRequestMethod, Otel.Value.string "_OTHER")]
+          let refuseEndAttrs ← pRefuse.tracer.recordedAttributes.get
+          checkEq h "OBS9 parse refusal end recorded attrs only error.type"
+            refuseEndAttrs
+            [(Otel.Conventions.errorType, Otel.Value.string "http.parse_error")]
+          checkEq h "OBS9 parse refusal status is error with default message"
+            (← pRefuse.tracer.statuses.get)
+            ([{ code := .error, message := "request parse refused" }] : List Otel.Status)
+          let refuseMetrics ← pRefuse.meter.histogramRecords.get
+          match refuseMetrics with
+          | [(metricName, _, metricAttrs)] => do
+              checkEq h "OBS9 parse refusal duration metric attrs"
+                (metricName, metricAttrs)
+                ("http.server.request.duration",
+                 [(Otel.Conventions.httpRequestMethod, Otel.Value.string "_OTHER"),
+                  (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 400),
+                  (Otel.Conventions.errorType, Otel.Value.string "http.parse_error")])
+              let refuseLogs ← pRefuse.logger.records.get
+              checkEq h "OBS9 parse refusal emits exactly one error log"
+                refuseLogs.length 1
+              match refuseLogs with
+              | [logRecord] => do
+                  checkEq h "OBS9 parse refusal error log body/severity"
+                    (logRecord.body, logRecord.severityNumber)
+                    (Otel.Value.string "request failed", Otel.Severity.error.number)
+                  checkEq h "OBS9 parse refusal error log attrs"
+                    logRecord.attributes
+                    [(Otel.Conventions.httpRequestMethod, Otel.Value.string "_OTHER"),
+                     (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 400),
+                     (Otel.Conventions.errorType, Otel.Value.string "http.parse_error"),
+                     ("duration_ms", Otel.Value.double (durationMsOf 1_000_000)),
+                     ("error.message", Otel.Value.string "request parse refused")]
+                  check h "OBS9 parse refusal omits route key"
+                    (Otel.Attributes.find? startRecord.attributes
+                        Otel.Conventions.httpRoute == none &&
+                     Otel.Attributes.find? refuseEndAttrs
+                        Otel.Conventions.httpRoute == none &&
+                     Otel.Attributes.find? metricAttrs
+                        Otel.Conventions.httpRoute == none &&
+                     Otel.Attributes.find? logRecord.attributes
+                        Otel.Conventions.httpRoute == none)
+                  check h "OBS9 parse refusal omits raw path keys"
+                    (Otel.Attributes.find? startRecord.attributes
+                        Otel.Conventions.urlPath == none &&
+                     Otel.Attributes.find? startRecord.attributes
+                        Otel.Conventions.urlFull == none &&
+                     Otel.Attributes.find? startRecord.attributes
+                        Otel.Conventions.urlQuery == none &&
+                     Otel.Attributes.find? refuseEndAttrs
+                        Otel.Conventions.urlPath == none &&
+                     Otel.Attributes.find? refuseEndAttrs
+                        Otel.Conventions.urlFull == none &&
+                     Otel.Attributes.find? refuseEndAttrs
+                        Otel.Conventions.urlQuery == none &&
+                     Otel.Attributes.find? metricAttrs
+                        Otel.Conventions.urlPath == none &&
+                     Otel.Attributes.find? metricAttrs
+                        Otel.Conventions.urlFull == none &&
+                     Otel.Attributes.find? metricAttrs
+                        Otel.Conventions.urlQuery == none &&
+                     Otel.Attributes.find? logRecord.attributes
+                        Otel.Conventions.urlPath == none &&
+                     Otel.Attributes.find? logRecord.attributes
+                        Otel.Conventions.urlFull == none &&
+                     Otel.Attributes.find? logRecord.attributes
+                        Otel.Conventions.urlQuery == none)
+                  check h "OBS9 parse refusal attrs omit raw path marker"
+                    (!attributesHaveSubstring startRecord.attributes "/orders/42" &&
+                     !attributesHaveSubstring refuseEndAttrs "/orders/42" &&
+                     !attributesHaveSubstring metricAttrs "/orders/42" &&
+                     !attributesHaveSubstring logRecord.attributes "/orders/42")
+              | _ => check h "OBS9 parse refusal error log record present" false "expected one log record"
+          | _ => check h "OBS9 parse refusal duration metric record present" false "expected one metric record"
+      | _ => check h "OBS9 parse refusal start record present" false "expected one start record"
+
+      let pCustom ← mkProbes 0 1_000_000
+      let observerCustom ← observerFor pCustom (slowThresholdMs := 10)
+      let customSpan ← Otel.Observer.startServerSpan observerCustom
+        (Otel.Observer.parseRefusalStart)
+      Otel.Observer.endSpan customSpan (Otel.Observer.parseRefusalEnd "custom refused")
+      checkEq h "OBS9 custom parse refusal status is error with custom message"
+        (← pCustom.tracer.statuses.get)
+        ([{ code := .error, message := "custom refused" }] : List Otel.Status)
+      checkEq h "OBS9 custom parse refusal end recorded attrs only error.type"
+        (← pCustom.tracer.recordedAttributes.get)
+        [(Otel.Conventions.errorType, Otel.Value.string "http.parse_error")]
+      let customLogs ← pCustom.logger.records.get
+      match customLogs with
+      | [logRecord] =>
+          checkEq h "OBS9 custom parse refusal error log message and status"
+            (logRecord.body, logRecord.attributes)
+            (Otel.Value.string "request failed",
+             [(Otel.Conventions.httpRequestMethod, Otel.Value.string "_OTHER"),
+              (Otel.Conventions.httpResponseStatusCode, Otel.Value.int 400),
+              (Otel.Conventions.errorType, Otel.Value.string "http.parse_error"),
+              ("duration_ms", Otel.Value.double (durationMsOf 1_000_000)),
+              ("error.message", Otel.Value.string "custom refused")])
+      | _ => check h "OBS9 custom parse refusal error log present" false "expected one log record"
+
+      -- 6. Explicit legacy end keeps recordedAttributes exactly finish.attributes
+      let pLegacy ← mkProbes 0 1_000_000
+      let observerLegacy ← observerFor pLegacy (slowThresholdMs := 10)
+      let legacySpan ← Otel.Observer.startServerSpan observerLegacy { method := "GET" }
+      let legacyAttrs : Otel.Attributes :=
+        [("legacy", Otel.Value.string "v"), ("second", Otel.Value.int 2)]
+      Otel.Observer.endSpan legacySpan { attributes := legacyAttrs }
+      checkEq h "OBS9 legacy end recorded attrs exactly finish.attributes"
+        (← pLegacy.tracer.recordedAttributes.get) legacyAttrs
+      checkEq h "OBS9 legacy end status unset"
+        (← pLegacy.tracer.statuses.get) ([{}] : List Otel.Status)
+      checkEq h "OBS9 legacy end emits no error log"
+        (← pLegacy.logger.records.get).length 0
+      match ← pLegacy.meter.histogramRecords.get with
+      | [(_, _, attrs)] =>
+          checkEq h "OBS9 legacy end duration metric attrs only method" attrs
+            [(Otel.Conventions.httpRequestMethod, Otel.Value.string "GET")]
+      | _ => check h "OBS9 legacy end duration metric present" false "expected one record"
+
+      -- 7. Disabled and inert observers with parse-refusal helpers do zero work
+      let pDisabled ← mkProbes
+      let disabled ← Otel.Observer.withTelemetry pDisabled.telemetry
+        { enabled := false, clock := pDisabled.clock }
+      check h "OBS9 disabled isEnabled is false" (!Otel.Observer.isEnabled disabled)
+      let disabledSpan ← Otel.Observer.startServerSpan disabled
+        (Otel.Observer.parseRefusalStart)
+      check h "OBS9 disabled parse refusal span is non-recording" (!disabledSpan.isRecording)
+      checkEq h "OBS9 disabled parse refusal span context invalid"
+        disabledSpan.context Otel.SpanContext.invalid
+      Otel.Observer.endSpan disabledSpan (Otel.Observer.parseRefusalEnd)
+      Otel.Observer.recordMetric disabled
+        (.requestDuration .server "_OTHER" none (some 400) 1.0
+          (errorType? := some Otel.Conventions.httpParseError))
+      Otel.Observer.log disabled .error "request failed" [] none
+      checkNoWork h "OBS9 disabled parse refusal" pDisabled 0
+
+      let pInert ← mkProbes
+      let inertSpan ← Otel.Observer.startServerSpan Otel.Observer.inert
+        (Otel.Observer.parseRefusalStart)
+      check h "OBS9 inert parse refusal span is non-recording" (!inertSpan.isRecording)
+      checkEq h "OBS9 inert parse refusal span context invalid"
+        inertSpan.context Otel.SpanContext.invalid
+      Otel.Observer.endSpan inertSpan (Otel.Observer.parseRefusalEnd)
+      Otel.Observer.recordMetric Otel.Observer.inert
+        (.requestDuration .server "_OTHER" none (some 400) 1.0
+          (errorType? := some Otel.Conventions.httpParseError))
+      Otel.Observer.log Otel.Observer.inert .error "request failed" [] none
+      checkNoWork h "OBS9 inert parse refusal" pInert 0
+
 def checkObserver (h : Harness) : IO Unit := do
   checkObs1 h
   checkObs2 h
@@ -1260,5 +2276,8 @@ def checkObserver (h : Harness) : IO Unit := do
   checkObs5 h
   checkObs6 h
   checkObs7 h
+  checkObs8a h
+  checkObs8b h
+  checkObs9 h
 
 end OtelTest

@@ -18,8 +18,23 @@ Protocol-adapter observer handle with an inert default.
 `Observer` bundles an enabled flag and callbacks for starting server/client spans, recording
 structured HTTP metric updates, and emitting logs. Its inert default and a disabled
 `withTelemetry` handle perform no formatting, clock reads, tracer starts, queue offers or metric
-operations. Protocol adapters check `Observer.gate` before formatting request data; raw request
-paths are refused by `RouteTemplate.parse?` and never recorded.
+operations. One span represents one logical request or call and ends at terminal completion,
+cancellation or failure, not when response headers arrive. Body-size observations record
+payload bytes actually transferred excluding headers (when known, including observed bytes of
+streamed or aborted bodies), never a buffered or declared size; no first-byte/TTFT semconv
+field is recorded.
+
+Server and client spans carry typed bounded HTTP context mapped through `Otel.Conventions`
+(`url.scheme`, `server.address`, `server.port`, `network.protocol.name`,
+`network.protocol.version`, `url.template`), finish spans can supply nonempty `error.type` and a
+client resend count `http.request.resend_count` (recorded only for a positive count on the
+single logical client span; no redirect or retry metric is invented), and
+`parseRefusalStart`/`parseRefusalEnd` model requests whose target could not be parsed (method
+`_OTHER`, status 400, `error.type=http.parse_error`, no route or raw path) on the normal error
+status and log path. Metrics are bounded semconv instruments (`s`, `{request}`, `By`); there are
+no `http.*.request.count` counters because request count is the duration histogram count.
+Protocol adapters check `Observer.gate` before formatting request data; raw request paths are
+refused by `RouteTemplate.parse?` and never recorded.
 
 Header-agnostic W3C extraction and injection delegate to the existing `Otel.LeanIn.Propagate`
 helpers.
@@ -152,6 +167,39 @@ structure Options where
   /-- Monotonic clock used for span start/end and slow-request duration. -/
   clock : Clock := Clock.system
 
+/-- Typed bounded HTTP semconv context shared by metric, span and log attributes. -/
+structure HttpContext where
+  /-- `url.scheme`, when known. -/
+  urlScheme : Option String := none
+  /-- `server.address`, when known. -/
+  serverAddress : Option String := none
+  /-- `server.port`, when known. -/
+  serverPort : Option Nat := none
+  /-- `network.protocol.name`, when known. -/
+  networkProtocolName : Option String := none
+  /-- `network.protocol.version`, when known. -/
+  networkProtocolVersion : Option String := none
+  /-- `url.template`, from a validated route template. -/
+  urlTemplate : Option RouteTemplate := none
+  deriving Repr, BEq
+
+instance : Inhabited HttpContext := ⟨{}⟩
+
+private def mergeOption {α : Type} (finish start : Option α) : Option α :=
+  match finish with
+  | some value => some value
+  | none => start
+
+/-- Combine start and finish HTTP context: each finish field overrides the start field when
+present (`some`), otherwise the start value is kept. -/
+def HttpContext.merge (start finish : HttpContext) : HttpContext :=
+  { urlScheme := mergeOption finish.urlScheme start.urlScheme
+    serverAddress := mergeOption finish.serverAddress start.serverAddress
+    serverPort := mergeOption finish.serverPort start.serverPort
+    networkProtocolName := mergeOption finish.networkProtocolName start.networkProtocolName
+    networkProtocolVersion := mergeOption finish.networkProtocolVersion start.networkProtocolVersion
+    urlTemplate := mergeOption finish.urlTemplate start.urlTemplate }
+
 /-- Inputs for starting a server span. -/
 structure ServerStart where
   /-- The HTTP request method. -/
@@ -162,6 +210,8 @@ structure ServerStart where
   parent? : Option SpanContext := none
   /-- Additional span attributes. -/
   attributes : Attributes := []
+  /-- Typed bounded HTTP semconv context recorded at span start. -/
+  http : HttpContext := {}
 
 /-- Inputs for starting a client span. -/
 structure ClientStart where
@@ -171,6 +221,8 @@ structure ClientStart where
   parent? : Option SpanContext := none
   /-- Additional span attributes. -/
   attributes : Attributes := []
+  /-- Typed bounded HTTP semconv context recorded at span start. -/
+  http : HttpContext := {}
 
 /-- Inputs for ending an observer span. -/
 structure SpanEnd where
@@ -180,15 +232,32 @@ structure SpanEnd where
   error? : Option String := none
   /-- Additional span attributes recorded at end. -/
   attributes : Attributes := []
+  /-- Typed bounded HTTP semconv context supplied at span end. -/
+  http : HttpContext := {}
+  /-- Low-cardinality `error.type` value, when the request failed. -/
+  errorType? : Option String := none
+  /-- Request resend count for the single logical client span, when nonzero. -/
+  resendCount? : Option Nat := none
+
+/-- Whether a recorded payload size is for a request or a response body. -/
+inductive BodyKind where
+  | request
+  | response
+  deriving Repr, BEq, DecidableEq, Inhabited
 
 /-- A structured HTTP metric update. -/
 inductive MetricUpdate where
-  | requestCount (direction : Direction) (method : String)
-      (route? : Option RouteTemplate := none) (statusCode? : Option Nat := none)
   | requestDuration (direction : Direction) (method : String)
       (route? : Option RouteTemplate := none) (statusCode? : Option Nat := none)
-      (durationMs : Float)
+      (durationSeconds : Float) (http : HttpContext := {})
+      (errorType? : Option String := none)
   | activeRequests (direction : Direction) (delta : Int)
+      (method? : Option String := none) (route? : Option RouteTemplate := none)
+      (http : HttpContext := {})
+  | bodySize (direction : Direction) (bodyKind : BodyKind) (method : String)
+      (route? : Option RouteTemplate := none) (statusCode? : Option Nat := none)
+      (bytes : Nat) (http : HttpContext := {})
+      (errorType? : Option String := none)
 
 /-- An observer span handle: public context/recording observations and the idempotent end
 closure. -/
@@ -304,6 +373,95 @@ private def requestAttributes (method : String) (route? : Option RouteTemplate)
     | none => []
   methodAttr ++ routeAttrs ++ statusAttrs
 
+private def contextAttributes (http : HttpContext) : Attributes :=
+  let schemeAttrs :=
+    match http.urlScheme with
+    | some scheme => [(Conventions.urlScheme, Value.string scheme)]
+    | none => []
+  let addressAttrs :=
+    match http.serverAddress with
+    | some address => [(Conventions.serverAddress, Value.string address)]
+    | none => []
+  let portAttrs :=
+    match http.serverPort with
+    | some port => [(Conventions.serverPort, Value.int (Int.ofNat port))]
+    | none => []
+  let protocolNameAttrs :=
+    match http.networkProtocolName with
+    | some name => [(Conventions.networkProtocolName, Value.string name)]
+    | none => []
+  let protocolVersionAttrs :=
+    match http.networkProtocolVersion with
+    | some version => [(Conventions.networkProtocolVersion, Value.string version)]
+    | none => []
+  let templateAttrs :=
+    match http.urlTemplate with
+    | some template => [(Conventions.urlTemplate, Value.string template.value)]
+    | none => []
+  schemeAttrs ++ addressAttrs ++ portAttrs ++ protocolNameAttrs ++
+    protocolVersionAttrs ++ templateAttrs
+
+private def errorTypeAttributes (errorType? : Option String) : Attributes :=
+  match errorType? with
+  | some errorType =>
+      if errorType.isEmpty then [] else [(Conventions.errorType, Value.string errorType)]
+  | none => []
+
+private def contextEndAttributes (start finish : HttpContext) : Attributes :=
+  let schemeAttrs :=
+    match finish.urlScheme, start.urlScheme with
+    | some scheme, none => [(Conventions.urlScheme, Value.string scheme)]
+    | _, _ => []
+  let addressAttrs :=
+    match finish.serverAddress, start.serverAddress with
+    | some address, none => [(Conventions.serverAddress, Value.string address)]
+    | _, _ => []
+  let portAttrs :=
+    match finish.serverPort, start.serverPort with
+    | some port, none => [(Conventions.serverPort, Value.int (Int.ofNat port))]
+    | _, _ => []
+  let protocolNameAttrs :=
+    match finish.networkProtocolName, start.networkProtocolName with
+    | some name, none => [(Conventions.networkProtocolName, Value.string name)]
+    | _, _ => []
+  let protocolVersionAttrs :=
+    match finish.networkProtocolVersion, start.networkProtocolVersion with
+    | some version, none => [(Conventions.networkProtocolVersion, Value.string version)]
+    | _, _ => []
+  let templateAttrs :=
+    match finish.urlTemplate, start.urlTemplate with
+    | some template, none => [(Conventions.urlTemplate, Value.string template.value)]
+    | _, _ => []
+  schemeAttrs ++ addressAttrs ++ portAttrs ++ protocolNameAttrs ++
+    protocolVersionAttrs ++ templateAttrs
+
+private def resendAttributes (direction : Direction) (resendCount? : Option Nat) : Attributes :=
+  match direction, resendCount? with
+  | .client, some count =>
+      if count > 0 then
+        [(Conventions.httpRequestResendCount, Value.int (Int.ofNat count))]
+      else
+        []
+  | _, _ => []
+
+private def metricAttributes (method : String) (route? : Option RouteTemplate)
+    (statusCode? : Option Nat) (http : HttpContext)
+    (errorType? : Option String) : Attributes :=
+  requestAttributes method route? statusCode? ++ contextAttributes http ++
+    errorTypeAttributes errorType?
+
+private def activeRequestAttributes (method? : Option String)
+    (route? : Option RouteTemplate) (http : HttpContext) : Attributes :=
+  let methodAttrs :=
+    match method? with
+    | some method => [(Conventions.httpRequestMethod, Value.string method)]
+    | none => []
+  let routeAttrs :=
+    match route? with
+    | some route => [(Conventions.httpRoute, Value.string route.value)]
+    | none => []
+  methodAttrs ++ routeAttrs ++ contextAttributes http
+
 /-- Construct an active observer around a telemetry bundle.
 
 When `options.enabled` is false, no instruments are created and the returned observer is inert.
@@ -313,46 +471,61 @@ def withTelemetry (telemetry : Telemetry) (options : Options := {}) : IO Observe
   if !options.enabled then
     pure Observer.inert
   else do
-    let countOptions : InstrumentOptions :=
-      { description := "Number of HTTP requests", unit := "1" }
-    let durationOptions : HistogramOptions :=
-      { description := "Duration of HTTP requests", unit := "ms" }
+    let serverDurationOptions : HistogramOptions :=
+      { description := "Duration of HTTP server requests", unit := "s" }
+    let clientDurationOptions : HistogramOptions :=
+      { description := "Duration of HTTP client requests", unit := "s" }
     let activeOptions : InstrumentOptions :=
-      { description := "Number of active HTTP requests", unit := "1" }
-    let serverCount ← telemetry.meter.counter "http.server.request.count" countOptions
-    let clientCount ← telemetry.meter.counter "http.client.request.count" countOptions
+      { description := "Number of active HTTP requests", unit := "{request}" }
+    let serverBodySizeOptions : HistogramOptions :=
+      { description := "Size of HTTP server request/response body", unit := "By" }
+    let clientBodySizeOptions : HistogramOptions :=
+      { description := "Size of HTTP client request/response body", unit := "By" }
     let serverDuration ←
-      telemetry.meter.histogram "http.server.request.duration" durationOptions
+      telemetry.meter.histogram "http.server.request.duration" serverDurationOptions
     let clientDuration ←
-      telemetry.meter.histogram "http.client.request.duration" durationOptions
+      telemetry.meter.histogram "http.client.request.duration" clientDurationOptions
     let serverActive ←
       telemetry.meter.upDownCounter "http.server.active_requests" activeOptions
     let clientActive ←
       telemetry.meter.upDownCounter "http.client.active_requests" activeOptions
+    let serverRequestBody ←
+      telemetry.meter.histogram "http.server.request.body.size" serverBodySizeOptions
+    let serverResponseBody ←
+      telemetry.meter.histogram "http.server.response.body.size" serverBodySizeOptions
+    let clientRequestBody ←
+      telemetry.meter.histogram "http.client.request.body.size" clientBodySizeOptions
+    let clientResponseBody ←
+      telemetry.meter.histogram "http.client.response.body.size" clientBodySizeOptions
     let recordMetricImpl : MetricUpdate → IO Unit := fun update =>
       match update with
-      | .requestCount direction method route? statusCode? =>
-          let attrs := requestAttributes method route? statusCode?
+      | .requestDuration direction method route? statusCode? durationSeconds http errorType? =>
+          let attrs := metricAttributes method route? statusCode? http errorType?
           match direction with
-          | .server => Counter.addInt serverCount 1 attrs
-          | .client => Counter.addInt clientCount 1 attrs
-      | .requestDuration direction method route? statusCode? durationMs =>
-          let attrs := requestAttributes method route? statusCode?
+          | .server => serverDuration.record durationSeconds attrs
+          | .client => clientDuration.record durationSeconds attrs
+      | .activeRequests direction delta method? route? http =>
+          let attrs := activeRequestAttributes method? route? http
           match direction with
-          | .server => serverDuration.record durationMs attrs
-          | .client => clientDuration.record durationMs attrs
-      | .activeRequests direction delta =>
-          match direction with
-          | .server => UpDownCounter.addInt serverActive delta
-          | .client => UpDownCounter.addInt clientActive delta
+          | .server => UpDownCounter.addInt serverActive delta attrs
+          | .client => UpDownCounter.addInt clientActive delta attrs
+      | .bodySize direction bodyKind method route? statusCode? bytes http errorType? =>
+          let attrs := metricAttributes method route? statusCode? http errorType?
+          let value := bytes.toFloat
+          match direction, bodyKind with
+          | .server, .request => serverRequestBody.record value attrs
+          | .server, .response => serverResponseBody.record value attrs
+          | .client, .request => clientRequestBody.record value attrs
+          | .client, .response => clientResponseBody.record value attrs
     let logImpl : Severity → String → Attributes → Option SpanContext → IO Unit :=
       fun severity body attributes spanContext? =>
         telemetry.logger.log severity (Value.string body) attributes none none spanContext?
     let startObserverSpan (direction : Direction) (method : String)
         (route? : Option RouteTemplate) (parent? : Option SpanContext)
-        (kind : SpanKind) (name : String) (startAttributes : Attributes) : IO ObserverSpan := do
+        (kind : SpanKind) (name : String) (http : HttpContext)
+        (startAttributes : Attributes) : IO ObserverSpan := do
       let attributes :=
-        requestAttributes method route? none ++ startAttributes
+        requestAttributes method route? none ++ contextAttributes http ++ startAttributes
       let span ← telemetry.tracer.startSpan name parent? kind attributes []
       if !span.isRecording then
         pure
@@ -384,16 +557,25 @@ def withTelemetry (telemetry : Telemetry) (options : Options := {}) : IO Observe
                 match finish.statusCode with
                 | some _ => { code := .ok }
                 | none => {}
-            if !finish.attributes.isEmpty then
-              span.recordAttributes finish.attributes
+            let effectiveHttp := HttpContext.merge http finish.http
+            let typedEndAttributes :=
+              contextEndAttributes http finish.http ++
+                errorTypeAttributes finish.errorType? ++
+                resendAttributes direction finish.resendCount?
+            let endAttributes := typedEndAttributes ++ finish.attributes
+            if !endAttributes.isEmpty then
+              span.recordAttributes endAttributes
             span.setStatus status
             span.endSpan
             let durationNs := endNs - startNs
+            let durationSeconds := durationNs.toFloat / 1000000000.0
             let durationMs := durationNs.toFloat / 1000000.0
-            recordMetricImpl (.requestCount direction method route? finish.statusCode)
-            recordMetricImpl (.requestDuration direction method route? finish.statusCode durationMs)
+            recordMetricImpl
+              (.requestDuration direction method route? finish.statusCode durationSeconds
+                effectiveHttp finish.errorType?)
             let logAttributes :=
-              requestAttributes method route? finish.statusCode ++
+              metricAttributes method route? finish.statusCode effectiveHttp
+                finish.errorType? ++
                 [("duration_ms", Value.double durationMs)]
             if errorStatus then
               let errorAttributes :=
@@ -413,16 +595,30 @@ def withTelemetry (telemetry : Telemetry) (options : Options := {}) : IO Observe
         match start.route? with
         | some route => s!"{start.method} {route.value}"
         | none => s!"HTTP {start.method}"
-      startObserverSpan .server start.method start.route? start.parent? .server name start.attributes
+      startObserverSpan .server start.method start.route? start.parent? .server name
+        start.http start.attributes
     let startClientSpanImpl : ClientStart → IO ObserverSpan := fun start => do
       let name := s!"HTTP {start.method}"
-      startObserverSpan .client start.method none start.parent? .client name start.attributes
+      startObserverSpan .client start.method none start.parent? .client name
+        start.http start.attributes
     pure
       { enabled := true
         startServerSpanImpl := startServerSpanImpl
         startClientSpanImpl := startClientSpanImpl
         recordMetricImpl := recordMetricImpl
         logImpl := logImpl }
+
+/-- Start a server span for a request whose target could not be parsed: method `_OTHER`, no route
+or raw path. The normal error status and log path follows when ended with `parseRefusalEnd`. -/
+def parseRefusalStart (parent? : Option SpanContext := none) (http : HttpContext := {}) :
+    ServerStart :=
+  { method := "_OTHER", parent? := parent?, http := http }
+
+/-- End a parse-refused server span: status 400 with `error.type=http.parse_error` and a default
+`request parse refused` message, which drives the normal error status and error log. -/
+def parseRefusalEnd (message : String := "request parse refused") : SpanEnd :=
+  { statusCode := some 400, error? := some message,
+    errorType? := some Conventions.httpParseError }
 
 /-- Extract a valid W3C span context from header lookup, delegating to the API propagation
 helper. -/
