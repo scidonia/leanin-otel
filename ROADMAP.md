@@ -348,6 +348,16 @@ gate `nix develop -c lake build && nix develop -c lake test`.
       "interface": "OTLP_BACKEND",
       "commit": "0f357770000a1785469b9df2bd74d0cd1e11ab90",
       "reason": "X1 backend seam landed"
+    },
+    {
+      "interface": "SDK_CORE",
+      "commit": "6eb105d34b1a510802fafa72e856731bd63adf2f",
+      "reason": "X2 core SDK package landed"
+    },
+    {
+      "interface": "OTLP_PACKAGE",
+      "commit": "6eb105d34b1a510802fafa72e856731bd63adf2f",
+      "reason": "X2 leanin-otel-otlp package landed"
     }
   ]
 }
