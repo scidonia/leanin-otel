@@ -52,6 +52,9 @@ The 0.1 and 0.2 deliveries remain in git history.
 - X2 shares `Otel/Export/Backend.lean` with X1 (amendment revision 3) and widens
   `OtlpBackend.start` to `Config → IO (Except ExportError OtlpBackendSession)` so gRPC client
   startup can run in IO; the backend seam tests move with that signature.
+- F1 shares `packages/journald/README.md` with its B1-era owner (amendment revision 4) to
+  remove the stale gRPC-package reference from the toolchain pin sentence while updating the
+  root package documentation.
 
 ## Kickoff parameters
 
@@ -151,6 +154,32 @@ gate `nix develop -c lake build && nix develop -c lake test`.
             "test/OtelTest",
             "tests/http",
             "tests/http.contract.md"
+          ],
+          "basis": "shared-surface"
+        }
+      ]
+    },
+    {
+      "revision": 4,
+      "source": "#proposal",
+      "reason": "F1 wiki found packages/journald/README.md still naming the removed gRPC package in the toolchain pin sentence; F1 updates the root package docs and should correct that stale claim",
+      "changes": [
+        {
+          "item": "F1",
+          "field": "ownedPaths",
+          "kind": "ownership",
+          "from": [
+            "tests/apps",
+            "docs",
+            "README.md",
+            "AGENTS.md"
+          ],
+          "to": [
+            "tests/apps",
+            "docs",
+            "README.md",
+            "AGENTS.md",
+            "packages/journald/README.md"
           ],
           "basis": "shared-surface"
         }
@@ -325,7 +354,8 @@ gate `nix develop -c lake build && nix develop -c lake test`.
         "tests/apps",
         "docs",
         "README.md",
-        "AGENTS.md"
+        "AGENTS.md",
+        "packages/journald/README.md"
       ],
       "profile": "Standard",
       "workflow": "build-first",
