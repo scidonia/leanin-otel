@@ -1,0 +1,20 @@
+name = "otelAllOtlpApp"
+defaultTargets = ["all-otlp-app"]
+packagesDir = "../../../packages/otlp/.lake/packages"
+precompileImports = true
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "leanin-otel"
+path = "../../.."
+
+[[require]]
+name = "leanin-otel-otlp"
+path = "../../../packages/otlp"
+
+[[lean_exe]]
+name = "all-otlp-app"
+root = "Main"
+moreLinkArgs = ["-luv", "-lssl", "-lcrypto"]
