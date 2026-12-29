@@ -19,7 +19,7 @@ The package `leanin-otel-journald` (version `0.1.0`, `Apache-2.0`, fixed toolcha
 | `leanin-core` | inherited path (from `leanin`) | `.lake/packages/leanin/leanin-core` |
 
 Lean itself is pinned to `leanprover/lean4:v4.35.0` in `lean-toolchain`, matching the root,
-API and gRPC packages. There are no extra git dependencies, and the package links no
+API and OTLP packages. There are no extra git dependencies, and the package links no
 `libsystemd`, `libuv`, OpenSSL or other native library: the C shim in `c/journald_socket.c`
 is compiled and archived by Lake's `extern_lib journaldNative` with the toolchain C compiler
 and uses only libc and the Lean ABI headers. Root `lakefile.lean`, root `lake-manifest.json`
