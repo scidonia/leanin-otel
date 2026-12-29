@@ -1,0 +1,15 @@
+name = "otelConsoleFileApp"
+defaultTargets = ["console-file-app"]
+packagesDir = "../../../.lake/packages"
+precompileImports = true
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "leanin-otel"
+path = "../../.."
+
+[[lean_exe]]
+name = "console-file-app"
+root = "Main"
