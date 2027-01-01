@@ -669,10 +669,513 @@ private def checkMess4 (h : Harness) : IO Unit := do
     docsSub expectedDocsLink
   docPhraseList h "DOC1 docs/packages.md subsection" docsSub docsPhrases
 
+private def msgTrim (s : String) : String :=
+  (s.trimAscii).toString
+
+private def msgReadOrEmpty (path : System.FilePath) : IO String := do
+  if ← System.FilePath.pathExists path then
+    IO.FS.readFile path
+  else
+    pure ""
+
+private def msgWords (s : String) : List String :=
+  ((s.splitOn " ").flatMap (fun w => w.splitOn "\t")).map msgTrim |>.filter
+    (fun w => !w.isEmpty)
+
+private def msgImportTarget? (line : String) : Option String :=
+  match msgWords line with
+  | "import" :: m :: _ => some m
+  | "public" :: "import" :: m :: _ => some m
+  | "private" :: "import" :: m :: _ => some m
+  | "meta" :: "import" :: m :: _ => some m
+  | "public" :: "meta" :: "import" :: m :: _ => some m
+  | _ => none
+
+private def msgLineImports (content : String) : List String :=
+  (content.splitOn "\n").flatMap fun line =>
+    match msgImportTarget? line with
+    | none => []
+    | some m => [m]
+
+private def msgIsForbiddenConsumerImport (m : String) : Bool :=
+  m == "Otel.Install" || m == "Otel.Export" || m.startsWith "Otel.Export." ||
+    m == "Otel.Observer" || m == "Otel.Config" || m == "Otel.Resource" ||
+    m == "Otel.Otlp" || m == "Otel.Json" || m == "Otel.Testing" ||
+    m == "Lean" || m.startsWith "Lean." ||
+    m == "LeanIn" || m.startsWith "LeanIn."
+
+private inductive MsgScanState where
+  | normal
+  | line
+  | block (depth : Nat)
+  | str
+
+private partial def msgStripGo (state : MsgScanState) : List Char → List Char
+  | [] => []
+  | c :: rest =>
+      match state with
+      | .normal =>
+          match c, rest with
+          | '"', _ => msgStripGo .str rest
+          | '-', '-' :: rest' => msgStripGo .line rest'
+          | '/', '-' :: rest' => msgStripGo (.block 1) rest'
+          | _, _ => c :: msgStripGo .normal rest
+      | .line =>
+          if c == '\n' then
+            '\n' :: msgStripGo .normal rest
+          else
+            msgStripGo .line rest
+      | .block depth =>
+          match c, rest with
+          | '/', '-' :: rest' => msgStripGo (.block (depth + 1)) rest'
+          | '-', '/' :: rest' =>
+              if depth <= 1 then msgStripGo .normal rest'
+              else msgStripGo (.block (depth - 1)) rest'
+          | _, _ => msgStripGo (.block depth) rest
+      | .str =>
+          if c == '\\' then
+            match rest with
+            | [] => []
+            | _ :: rest' => msgStripGo .str rest'
+          else if c == '"' then
+            msgStripGo .normal rest
+          else
+            msgStripGo .str rest
+
+private def msgStripCommentsAndStrings (s : String) : String :=
+  String.ofList (msgStripGo .normal s.toList)
+
+private def msgIsIdentifierChar (c : Char) : Bool :=
+  c.isAlphanum || c == '_'
+
+private partial def msgTokenizeGo (current : List Char) : List Char → List String
+  | [] =>
+      if current.isEmpty then [] else [String.ofList current.reverse]
+  | c :: rest =>
+      if msgIsIdentifierChar c then
+        msgTokenizeGo (c :: current) rest
+      else
+        if current.isEmpty then
+          msgTokenizeGo [] rest
+        else
+          (String.ofList current.reverse) :: msgTokenizeGo [] rest
+
+private def msgCodeTokens (content : String) : List String :=
+  msgTokenizeGo [] ((msgStripCommentsAndStrings content).toList)
+
+private def msgHasCodeToken (content token : String) : Bool :=
+  (msgCodeTokens content).contains token
+
+private def msgFlaggedTokens (tokens : List String) (content : String) :
+    List String :=
+  tokens.filter (fun t => content.contains t)
+
+private def msgStripQuotes (s : String) : String :=
+  let t := msgTrim s
+  if t.length >= 2 && t.startsWith "\"" && t.endsWith "\"" then
+    match t.splitOn "\"" with
+    | _ :: v :: _ => msgTrim v
+    | _ => t
+  else t
+
+private def msgHeaderName (t : String) : String :=
+  match (t.splitOn "[").getLast? with
+  | none => t
+  | some s =>
+      match s.splitOn "]" with
+      | n :: _ => msgTrim n
+      | [] => msgTrim s
+
+private def msgParseTomlGo (lines : List String)
+    (current : Option (String × List (String × String)))
+    (done : List (String × List (String × String))) :
+    List (String × List (String × String)) :=
+  match lines with
+  | [] =>
+      match current with
+      | none => done.reverse
+      | some cur => (cur :: done).reverse
+  | line :: rest =>
+      let t := msgTrim line
+      if t.isEmpty || t.startsWith "#" then
+        msgParseTomlGo rest current done
+      else if t.startsWith "[" && t.endsWith "]" then
+        let name := msgHeaderName t
+        let done' := match current with
+          | none => done
+          | some cur => cur :: done
+        msgParseTomlGo rest (some (name, [])) done'
+      else
+        match t.splitOn "=" with
+        | key :: restVal =>
+            let key' := msgTrim key
+            let val' := msgStripQuotes (String.intercalate "=" restVal)
+            let current' := match current with
+              | none => some ("", [(key', val')])
+              | some (sec, kvs) => some (sec, kvs ++ [(key', val')])
+            msgParseTomlGo rest current' done
+        | [] => msgParseTomlGo rest current done
+
+private def msgParseToml (content : String) :
+    List (String × List (String × String)) :=
+  msgParseTomlGo (content.splitOn "\n") none []
+
+private def msgTomlLookup (sections : List (String × List (String × String)))
+    (sec key : String) : Option String :=
+  sections.findSome? fun p =>
+    if p.1 == sec then
+      (p.2.find? (fun kv => kv.1 == key)).map (fun kv => kv.2)
+    else
+      none
+
+private def msgTomlBlocks (sections : List (String × List (String × String)))
+    (sec : String) : List (List (String × String)) :=
+  (sections.filter (fun p => p.1 == sec)).map (fun p => p.2)
+
+private def msgBlockLookup (block : List (String × String)) (key : String) :
+    Option String :=
+  (block.find? (fun kv => kv.1 == key)).map (fun kv => kv.2)
+
+private def msgGetObj? (j : Lean.Json) (k : String) : Option Lean.Json :=
+  match j.getObjVal? k with
+  | .ok v => some v
+  | .error _ => none
+
+private def msgGetStr? (j : Lean.Json) (k : String) : Option String :=
+  match msgGetObj? j k with
+  | none => none
+  | some v =>
+      match v.getStr? with
+      | .ok s => some s
+      | .error _ => none
+
+private def msgGetBool? (j : Lean.Json) (k : String) : Option Bool :=
+  match msgGetObj? j k with
+  | none => none
+  | some v =>
+      match v with
+      | Lean.Json.bool b => some b
+      | _ => none
+
+private def msgGetPackages? (j : Lean.Json) : Option (List Lean.Json) :=
+  match msgGetObj? j "packages" with
+  | none => none
+  | some v =>
+      match v.getArr? with
+      | .ok arr => some arr.toList
+      | .error _ => none
+
+private def msgManifestPkgNames (content : String) : Option (List String) :=
+  match Lean.Json.parse content with
+  | .error _ => none
+  | .ok j =>
+      match msgGetPackages? j with
+      | none => none
+      | some pkgs => some (pkgs.filterMap (fun p => msgGetStr? p "name"))
+
+private def msgManifestNamesAreThree (content : String) : Bool :=
+  match msgManifestPkgNames content with
+  | none => false
+  | some ns =>
+      ns.length == 3 && ns.contains "«leanin-otel-api»" &&
+        ns.contains "leanin" && ns.contains "«leanin-core»"
+
+private def msgManifestLeaninRevMatches (content rev : String) : Bool :=
+  match Lean.Json.parse content with
+  | .error _ => false
+  | .ok j =>
+      match msgGetPackages? j with
+      | none => false
+      | some pkgs =>
+          match pkgs.find? (fun p => msgGetStr? p "name" == some "leanin") with
+          | none => false
+          | some p => msgGetStr? p "rev" == some rev
+
+private def msgManifestInheritedMatches (content : String) : Bool :=
+  match Lean.Json.parse content with
+  | .error _ => false
+  | .ok j =>
+      match msgGetPackages? j with
+      | none => false
+      | some pkgs =>
+          let api :=
+            pkgs.find? (fun p => msgGetStr? p "name" == some "«leanin-otel-api»")
+          let leanin :=
+            pkgs.find? (fun p => msgGetStr? p "name" == some "leanin")
+          let core :=
+            pkgs.find? (fun p => msgGetStr? p "name" == some "«leanin-core»")
+          match api, leanin, core with
+          | some a, some l, some c =>
+              msgGetBool? a "inherited" == some false &&
+                msgGetBool? l "inherited" == some true &&
+                msgGetBool? c "inherited" == some true
+          | _, _, _ => false
+
+private def checkMess5 (h : Harness) : IO Unit := do
+  let root ← repoRoot
+  let consumerPath := root / "test" / "api-consumer" / "Consumer.lean"
+  let lakefilePath := root / "test" / "api-consumer" / "lakefile.toml"
+  let manifestPath := root / "test" / "api-consumer" / "lake-manifest.json"
+  let consumerContent ← msgReadOrEmpty consumerPath
+  let lakefileContent ← msgReadOrEmpty lakefilePath
+  let manifestContent ← msgReadOrEmpty manifestPath
+  let absentProbePath := root / "test" / "api-consumer" / "MSG2-absent-probe.lean"
+  let absentProbeContent ← msgReadOrEmpty absentProbePath
+
+  check h "MSG2 Consumer.lean exists and is nonempty"
+    ((← System.FilePath.pathExists consumerPath) && !consumerContent.isEmpty)
+  check h "MSG2 lakefile.toml exists and is nonempty"
+    ((← System.FilePath.pathExists lakefilePath) && !lakefileContent.isEmpty)
+  check h "MSG2 lake-manifest.json exists and is nonempty"
+    ((← System.FilePath.pathExists manifestPath) && !manifestContent.isEmpty)
+  check h "MSG2 control guarded reader returns nonempty real Consumer.lean"
+    (!consumerContent.isEmpty)
+  check h "MSG2 control guarded reader returns empty for absent probe"
+    absentProbeContent.isEmpty
+  check h "MSG2 control existence check reports false for absent probe"
+    (!(← System.FilePath.pathExists absentProbePath))
+
+  let imports := msgLineImports consumerContent
+  checkEq h "MSG2 Consumer.lean import lines are exactly [Otel]"
+    imports ["Otel"]
+  let forbiddenImports := imports.filter msgIsForbiddenConsumerImport
+  check h "MSG2 Consumer.lean imports no forbidden API module"
+    forbiddenImports.isEmpty (String.intercalate ", " forbiddenImports)
+  let synthOtelImports := msgLineImports "import Otel"
+  check h "MSG2 control import parser accepts synthetic import Otel"
+    (synthOtelImports == ["Otel"] &&
+      (synthOtelImports.filter msgIsForbiddenConsumerImport).isEmpty)
+  for (label, line, target) in [
+    ("Otel.Observer", "import Otel.Observer", "Otel.Observer"),
+    ("Otel.Export", "import Otel.Export", "Otel.Export"),
+    ("LeanIn", "import LeanIn", "LeanIn"),
+    ("Lean.Data.Json", "import Lean.Data.Json", "Lean.Data.Json")
+  ] do
+    let synthImports := msgLineImports line
+    check h s!"MSG2 control import boundary rejects synthetic import {label}"
+      (synthImports == [target] &&
+        !(synthImports.filter msgIsForbiddenConsumerImport).isEmpty)
+
+  let requiredTokens : List String := [
+    "Otel.Conventions.messagingSystemName",
+    "messagingOperationType",
+    "messagingOperationName",
+    "messagingDestinationTemplate",
+    "messagingConsumerGroupName",
+    "messagingDestinationSubscriptionName",
+    "errorType",
+    "Otel.LeanIn.localFromHeaders",
+    "Otel.LeanIn.spanContextOfLocal",
+    "Otel.LeanIn.headersFromLocal",
+    ".consumer",
+    "Otel.Tracer.inert",
+    "Otel.Span.inert",
+    "setStatus",
+    "recordException",
+    "messagingDeliveryAttributes",
+    "startDeliverySpan",
+    "recordDeliveryError",
+    "deliveryAttributesBound"
+  ]
+  let missing := requiredTokens.filter (fun tok => !(consumerContent.contains tok))
+  check h "MSG2 Consumer.lean exercises the messaging contract"
+    (missing == []) (String.intercalate ", " missing)
+
+  check h "MSG2 control token detector finds base Consumer.lean token"
+    (consumerContent.contains "Otel.LeanIn.extractSpanContext")
+  check h "MSG2 control token detector accepts synthetic present token"
+    ("alpha beta".contains "beta")
+  check h "MSG2 control token detector rejects synthetic absent token"
+    (!(consumerContent.contains "Otel.Conventions.messagingAbsentProbeToken"))
+  check h "MSG2 control token detector rejects synthetic absent substring"
+    (!("alpha beta".contains "gamma"))
+
+  let forbiddenApiTokens : List String := [
+    "Otel.Install", "Otel.Export", "Otel.Observer", "Otel.Config",
+    "Otel.Resource", "Otel.Otlp", "Otel.Json", "Otel.Testing"
+  ]
+  let forbiddenUsage := msgFlaggedTokens forbiddenApiTokens consumerContent
+  check h "MSG2 Consumer.lean avoids forbidden API usage"
+    forbiddenUsage.isEmpty (String.intercalate ", " forbiddenUsage)
+  check h "MSG2 control forbidden usage detector flags synthetic Otel.Observer"
+    (!(msgFlaggedTokens forbiddenApiTokens "import Otel.Observer").isEmpty)
+  check h "MSG2 control forbidden usage detector flags synthetic Otel.Install.start"
+    (!(msgFlaggedTokens forbiddenApiTokens "Otel.Install.start").isEmpty)
+  check h "MSG2 control forbidden usage detector accepts Otel.LeanIn.injectSpanContext"
+    ((msgFlaggedTokens forbiddenApiTokens "Otel.LeanIn.injectSpanContext").isEmpty)
+  check h "MSG2 control forbidden usage detector accepts Otel.Span.inert"
+    ((msgFlaggedTokens forbiddenApiTokens "Otel.Span.inert").isEmpty)
+
+  check h "MSG2 Consumer.lean avoids deprecated messagingSystem emission"
+    (!(msgHasCodeToken consumerContent "messagingSystem"))
+  check h "MSG2 Consumer.lean avoids deprecated messagingOperation emission"
+    (!(msgHasCodeToken consumerContent "messagingOperation"))
+  check h "MSG2 control deprecated emission detector flags synthetic bare messagingSystem"
+    (msgHasCodeToken "Otel.Conventions.messagingSystem" "messagingSystem")
+  let synthDocComment :=
+    "/-- deprecated messagingSystem alias; use messagingSystemName -/\ndef x := Otel.Conventions.messagingSystemName"
+  check h "MSG2 control deprecated emission detector strips comments and ignores prefixes"
+    (!(msgHasCodeToken synthDocComment "messagingSystem") &&
+      !(msgHasCodeToken synthDocComment "messagingOperation"))
+  let synthPrefixTokens :=
+    "Otel.Conventions.messagingSystemName Otel.Conventions.messagingOperationType Otel.Conventions.messagingOperationName"
+  check h "MSG2 control deprecated emission detector ignores prefix identifiers"
+    (!(msgHasCodeToken synthPrefixTokens "messagingSystem") &&
+      !(msgHasCodeToken synthPrefixTokens "messagingOperation"))
+
+  let lakefileSections := msgParseToml lakefileContent
+  let requires := msgTomlBlocks lakefileSections "require"
+  checkEq h "MSG2 lakefile.toml declares exactly one [[require]] block"
+    requires.length 1
+  let reqNames := requires.filterMap (fun b => msgBlockLookup b "name")
+  checkEq h "MSG2 lakefile.toml requirement names are [leanin-otel-api]"
+    reqNames ["leanin-otel-api"]
+  match requires with
+  | [req] =>
+      checkEq h "MSG2 lakefile.toml requirement path is ../../packages/api"
+        (msgBlockLookup req "path") (some "../../packages/api")
+  | _ =>
+      check h "MSG2 lakefile.toml requirement path is ../../packages/api" false
+        s!"requires: {reprStr requires}"
+  checkEq h "MSG2 lakefile.toml warningAsError is true"
+    (msgTomlLookup lakefileSections "leanOptions" "warningAsError") (some "true")
+  checkEq h "MSG2 lakefile.toml precompileImports is true"
+    (msgTomlLookup lakefileSections "" "precompileImports") (some "true")
+  checkEq h "MSG2 lakefile.toml packagesDir pin"
+    (msgTomlLookup lakefileSections "" "packagesDir")
+    (some "../../packages/api/.lake/packages")
+  let libNames := (msgTomlBlocks lakefileSections "lean_lib").filterMap
+    (fun b => msgBlockLookup b "name")
+  check h "MSG2 lakefile.toml declares the Consumer lean_lib"
+    (libNames.contains "Consumer") (reprStr libNames)
+  check h "MSG2 control real lakefile.toml parser finds baseline pins"
+    (requires.length == 1 && reqNames == ["leanin-otel-api"] &&
+      msgTomlLookup lakefileSections "leanOptions" "warningAsError" == some "true" &&
+      msgTomlLookup lakefileSections "" "precompileImports" == some "true" &&
+      msgTomlLookup lakefileSections "" "packagesDir" ==
+        some "../../packages/api/.lake/packages" &&
+      libNames.contains "Consumer")
+
+  let synthTwoRequires :=
+    "[[require]]\nname = \"leanin-otel-api\"\n\n[[require]]\nname = \"other\"\n"
+  let synthTwoReqBlocks := msgTomlBlocks (msgParseToml synthTwoRequires) "require"
+  check h "MSG2 control TOML parser rejects two require blocks"
+    (synthTwoReqBlocks.length != 1)
+  let synthWarnFalse := "[leanOptions]\nwarningAsError = false\n"
+  check h "MSG2 control TOML parser rejects warningAsError false"
+    (msgTomlLookup (msgParseToml synthWarnFalse) "leanOptions" "warningAsError" !=
+      some "true")
+  let synthMissingWarn := "name = \"otelApiConsumer\"\n"
+  check h "MSG2 control TOML lookup returns none for missing warningAsError"
+    ((msgTomlLookup (msgParseToml synthMissingWarn) "leanOptions"
+      "warningAsError").isNone)
+
+  match Lean.Json.parse manifestContent with
+  | .error err =>
+      check h "MSG2 manifest parses as JSON" false err
+  | .ok j =>
+      check h "MSG2 manifest parses as JSON" true
+      checkEq h "MSG2 manifest top-level name" (msgGetStr? j "name")
+        (some "otelApiConsumer")
+      match msgGetPackages? j with
+      | none =>
+          check h "MSG2 manifest has packages array" false "missing packages array"
+      | some pkgs =>
+          let names := pkgs.filterMap (fun p => msgGetStr? p "name")
+          checkEq h "MSG2 manifest package entries all carry names"
+            names.length pkgs.length
+          check h "MSG2 manifest packages are exactly leanin-otel-api, leanin and leanin-core"
+            (pkgs.length == 3 && names.contains "«leanin-otel-api»" &&
+              names.contains "leanin" && names.contains "«leanin-core»")
+            (reprStr names)
+          check h "MSG2 manifest omits root, exporter, grpc and sc-http packages"
+            (!(names.any (fun n =>
+              n == "«leanin-otel»" || n == "leanin-otel" ||
+                n == "sc-http-lean" || n == "leanin-grpc" ||
+                n.contains "export"))) (reprStr names)
+          match pkgs.find? (fun p => msgGetStr? p "name" == some "«leanin-otel-api»") with
+          | none =>
+              check h "MSG2 manifest lists leanin-otel-api package" false
+                "missing «leanin-otel-api»"
+          | some p =>
+              checkEq h "MSG2 manifest leanin-otel-api type is path"
+                (msgGetStr? p "type") (some "path")
+              checkEq h "MSG2 manifest leanin-otel-api dir"
+                (msgGetStr? p "dir") (some "../../packages/api")
+              checkEq h "MSG2 manifest leanin-otel-api inherited"
+                (msgGetBool? p "inherited") (some false)
+          match pkgs.find? (fun p => msgGetStr? p "name" == some "leanin") with
+          | none =>
+              check h "MSG2 manifest lists leanin package" false "missing leanin"
+          | some p =>
+              checkEq h "MSG2 manifest leanin type is git"
+                (msgGetStr? p "type") (some "git")
+              checkEq h "MSG2 manifest leanin url"
+                (msgGetStr? p "url") (some "https://github.com/scidonia/leanin")
+              checkEq h "MSG2 manifest leanin rev"
+                (msgGetStr? p "rev")
+                (some "02b5feb520ee03e2a33eef7cb38591c84be6e70a")
+              checkEq h "MSG2 manifest leanin inherited"
+                (msgGetBool? p "inherited") (some true)
+          match pkgs.find? (fun p => msgGetStr? p "name" == some "«leanin-core»") with
+          | none =>
+              check h "MSG2 manifest lists leanin-core package" false
+                "missing «leanin-core»"
+          | some p =>
+              checkEq h "MSG2 manifest leanin-core type is path"
+                (msgGetStr? p "type") (some "path")
+              checkEq h "MSG2 manifest leanin-core inherited"
+                (msgGetBool? p "inherited") (some true)
+
+  let leaninRev := "02b5feb520ee03e2a33eef7cb38591c84be6e70a"
+  check h "MSG2 control real manifest parser finds expected packages, leanin rev and inherited flags"
+    (msgManifestNamesAreThree manifestContent &&
+      msgManifestLeaninRevMatches manifestContent leaninRev &&
+      msgManifestInheritedMatches manifestContent)
+  let synthTwoPkgs :=
+    "{\"name\":\"otelApiConsumer\",\"packages\":[" ++
+      "{\"name\":\"«leanin-otel-api»\",\"type\":\"path\",\"dir\":\"../../packages/api\",\"inherited\":false}," ++
+      "{\"name\":\"leanin\",\"type\":\"git\",\"url\":\"https://github.com/scidonia/leanin\",\"rev\":\"" ++
+      leaninRev ++ "\",\"inherited\":true}]}"
+  check h "MSG2 control manifest predicate rejects two packages"
+    (!(msgManifestNamesAreThree synthTwoPkgs))
+  let synthMissingApi :=
+    "{\"name\":\"otelApiConsumer\",\"packages\":[" ++
+      "{\"name\":\"leanin\",\"type\":\"git\",\"url\":\"https://github.com/scidonia/leanin\",\"rev\":\"" ++
+      leaninRev ++ "\",\"inherited\":true}," ++
+      "{\"name\":\"«leanin-core»\",\"type\":\"path\",\"inherited\":true}]}"
+  check h "MSG2 control manifest predicate rejects missing leanin-otel-api package"
+    (!(msgManifestNamesAreThree synthMissingApi))
+  let synthWrongRev :=
+    "{\"name\":\"otelApiConsumer\",\"packages\":[" ++
+      "{\"name\":\"«leanin-otel-api»\",\"type\":\"path\",\"dir\":\"../../packages/api\",\"inherited\":false}," ++
+      "{\"name\":\"leanin\",\"type\":\"git\",\"url\":\"https://github.com/scidonia/leanin\",\"rev\":\"deadbeef\",\"inherited\":true}," ++
+      "{\"name\":\"«leanin-core»\",\"type\":\"path\",\"inherited\":true}]}"
+  check h "MSG2 control manifest predicate rejects wrong leanin rev"
+    (!(msgManifestLeaninRevMatches synthWrongRev leaninRev))
+  let synthWrongInherited :=
+    "{\"name\":\"otelApiConsumer\",\"packages\":[" ++
+      "{\"name\":\"«leanin-otel-api»\",\"type\":\"path\",\"dir\":\"../../packages/api\",\"inherited\":true}," ++
+      "{\"name\":\"leanin\",\"type\":\"git\",\"url\":\"https://github.com/scidonia/leanin\",\"rev\":\"" ++
+      leaninRev ++ "\",\"inherited\":true}," ++
+      "{\"name\":\"«leanin-core»\",\"type\":\"path\",\"inherited\":true}]}"
+  check h "MSG2 control manifest predicate rejects wrong inherited flags"
+    (!(msgManifestInheritedMatches synthWrongInherited))
+  let synthNoPackages := "{\"name\":\"otelApiConsumer\"}"
+  check h "MSG2 control manifest predicate rejects missing packages array"
+    (match Lean.Json.parse synthNoPackages with
+     | .error _ => true
+     | .ok j => (msgGetPackages? j).isNone)
+  check h "MSG2 control malformed synthetic JSON parses to error"
+    (match Lean.Json.parse "{not json" with
+     | .error _ => true
+     | .ok _ => false)
+
 def checkMessaging (h : Harness) : IO Unit := do
   checkMess1 h
   checkMess2 h
   checkMess3 h
   checkMess4 h
+  checkMess5 h
 
 end OtelTest
