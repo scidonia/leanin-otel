@@ -8,7 +8,7 @@ non-HTTP/messaging adapters. A messaging library such as `nats-lean` depends onl
 
 `leanin-otel-api` lives under `packages/api`. Its manifest declares only the pinned LeanIn
 requirement and the inherited `leanin-core` path package; it has no exporter, installation,
-HTTP/TLS, gRPC, protobuf or journald dependency. Lean code consumes the whole public surface
+HTTP/TLS, gRPC, protobuf or platform log-sink dependency. Lean code consumes the whole public surface
 with one import:
 
 ```lean
