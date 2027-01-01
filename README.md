@@ -516,9 +516,9 @@ approximated.
 | `OTEL_BSP_MAX_QUEUE_SIZE` | `2048` | Positive integer capacity of each signal's pending export queue and of each env-selected async log sink queue in multi-sink mode. Invalid (non-decimal or zero) warns (`invalidNumber`) and uses `2048`. When pending records reach the capacity, the newest record is dropped and `overflowDrops` is incremented. |
 | `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` | `512` | Positive integer maximum number of records per exported batch for signal queues and env-selected async log sinks (a batch is also sent when the export worker reaches this size). Invalid warns and uses `512`. |
 | `OTEL_BSP_SCHEDULE_DELAY` | `5000` | Non-negative integer milliseconds before a pending batch is scheduled for export on signal queues and env-selected async log sinks. `0` exports as soon as records are pending. Invalid warns and uses `5000`. Explicit `flush`/`shutdown` bypass waiting. |
-| `OTEL_BSP_EXPORT_TIMEOUT` | `30000` | Non-negative integer milliseconds parsed into `Config.batch.exportTimeoutMs`. This field is stored but not enforced on queue exports in this version; per-request OTLP timeouts come from the `OTEL_EXPORTER_OTLP*_TIMEOUT` variables. |
+| `OTEL_BSP_EXPORT_TIMEOUT` | `30000` | Non-negative integer milliseconds parsed into `Config.batch.exportTimeoutMs` (invalid warns `invalidDuration` and uses `30000`). Bounds each trace/log batch export attempt on signal queues, env-selected async log sinks and async sinks built by the built-in `Otel.Log` constructors; `0` disables the deadline. A timed-out attempt is abandoned and reported as a structured export failure (operation `"export"`, message `export timed out after N ms`, `details = "timeout"`), leaves the queue or sink usable, and does not wedge `flush` or `shutdown`. Direct sink delivery, caller-supplied `Options.extraLogSinks` and direct `LogSink.create` sinks are outside this deadline; per-request OTLP timeouts come from the `OTEL_EXPORTER_OTLP*_TIMEOUT` variables. |
 | `OTEL_METRIC_EXPORT_INTERVAL` | `60000` | Non-negative integer milliseconds between periodic metric collections. `0` disables the periodic metric worker (explicit `flush`/`shutdown` still collects). Invalid warns and uses `60000`. |
-| `OTEL_METRIC_EXPORT_TIMEOUT` | `30000` | Non-negative integer milliseconds parsed into `Config.metricExportTimeoutMs`. Stored but not enforced in this version. |
+| `OTEL_METRIC_EXPORT_TIMEOUT` | `30000` | Non-negative integer milliseconds parsed into `Config.metricExportTimeoutMs` (invalid warns `invalidDuration` and uses `30000`). Bounds each metric collection attempt (operation `"collect"`, message `metric collection timed out after N ms`, `details = "timeout"`, reported as an `ExportFailure` for signal `metrics`) and each metric queue export attempt (operation `"export"`, message `export timed out after N ms`); `0` disables the deadline. A timed-out attempt leaves collection, `flush`, `shutdown` and the periodic collector able to proceed; per-request OTLP timeouts come from the `OTEL_EXPORTER_OTLP*_TIMEOUT` variables. |
 | `OTEL_TRACES_SAMPLER` | `always_on` | Case-insensitive `always_on`, `always_off` or `traceidratio`. Unsupported nonempty value warns (`unsupportedSampler`) and uses `always_on`. Sampling applies to root spans; child spans inherit the parent's sampled flag and are not re-sampled. |
 | `OTEL_TRACES_SAMPLER_ARG` | `1.0` for ratio | Argument for `traceidratio`: finite decimal float in `[0, 1]`. Absent or empty uses `1.0`; invalid or out-of-range value warns (`invalidSamplerArg`) and falls back to `always_on`. Ignored for other samplers. |
 | `OTEL_CONSOLE_FORMAT` | `pretty` | Case-insensitive `pretty`, `otlp` or `flat`; unsupported value warns (`unsupportedConsoleFormat`) and uses `pretty`. Applies to the `console` exporter; the `flat` exporter token always forces flat format. |
@@ -779,6 +779,34 @@ sent as one exporter call; an OTLP exporter sends one request per batch (an HTTP
 `http/json`/`http/protobuf`, or a unary gRPC call for `grpc`; including an empty batch only if
 an exporter is invoked directly with `[]`; queue workers only export nonempty batches).
 Console and file exporters write nothing for an empty batch.
+
+### Export timeouts
+
+`OTEL_BSP_EXPORT_TIMEOUT` (`Config.batch.exportTimeoutMs`) bounds each trace and log batch
+export attempt: the legacy single trace/log queues, env-selected async log sinks in multi-sink
+mode, and async sinks built by the built-in `Otel.Log` constructors. Direct sink delivery
+writes synchronously on the caller's thread and is not bounded by this setting, and
+caller-supplied `Options.extraLogSinks` or sinks created directly with `LogSink.create` keep
+their own behavior rather than the configured deadline.
+
+`OTEL_METRIC_EXPORT_TIMEOUT` (`Config.metricExportTimeoutMs`) bounds each metric collection
+attempt and each metric queue export attempt. Metric collection runs under the meter provider
+clock; a timed-out collection reports an `ExportFailure` with `signal = metrics`, `operation =
+"collect"`, message `metric collection timed out after N ms`, `details = "timeout"` and
+`status = none` through the configured error reporter, releases its collection claim, and
+leaves `flush`, `shutdown` and the periodic collector able to proceed. Queue and sink export
+attempts time out with `operation = "export"`, message `export timed out after N ms`,
+`details = "timeout"` and `status = none`.
+
+A timed-out queue or sink export attempt is reported once through the normal failure path
+(for queues as an `ExportFailure`; for sinks as a `SinkFailure` bridged by installation to an
+`ExportFailure` with `signal = logs`) and counted once in `failedBatches`/`failedRecords`.
+The attempt task is abandoned rather than interrupted, the batch is not retried, and
+subsequent records continue to queue and export normally; `flush` and `shutdown` return
+without waiting for the abandoned attempt. Setting either timeout to `0` disables the
+deadline. These export timeouts are separate from the per-request OTLP protocol deadlines
+from `OTEL_EXPORTER_OTLP_TIMEOUT` and its signal-specific overrides, which still bound each
+HTTP exchange or gRPC unary call.
 
 ### Flush and shutdown
 
@@ -1166,9 +1194,14 @@ attributes `[]`).
   `OTEL_FILE_MAX_SIZE_BYTES` is written whole, never split.
 - **Timeouts:** `OTEL_EXPORTER_OTLP_TIMEOUT` and signal-specific overrides bound the whole
   HTTP default-transport exchange, including setup, connect/TLS, send and receive, and bound
-  each gRPC unary call's deadline (`0` disables the deadline); `OTEL_BSP_EXPORT_TIMEOUT` and
-  `OTEL_METRIC_EXPORT_TIMEOUT` are parsed and stored but not enforced on queue exports in
-  this version.
+  each gRPC unary call's deadline (`0` disables the deadline). `OTEL_BSP_EXPORT_TIMEOUT`
+  bounds trace/log batch export attempts on signal queues, env-selected async log sinks and
+  async sinks built by the built-in `Otel.Log` constructors; `OTEL_METRIC_EXPORT_TIMEOUT`
+  bounds metric collection attempts and metric queue export attempts; `0` disables either
+  deadline. Timed-out queue/sink exports are reported as structured failures, leave the queue
+  or sink usable and do not wedge `flush`/`shutdown`; direct sink delivery, caller-supplied
+  `Options.extraLogSinks` and direct `LogSink.create` sinks are outside the config-driven
+  deadline.
 - **Ambient capture:** plain `Task.Async` has no failure channel; error status/exception
   recording covers typed `.error` results in `Task.EAsync`, synchronous `IO.Error` raises
   escaping the wrapper step, and the service handler's completion/failure callbacks.
