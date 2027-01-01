@@ -191,6 +191,179 @@ private def scopeOk (j : Lean.Json) (root child : String) (scope : Scope) : Bool
       fieldStr? sc "name" == some scope.name &&
         fieldStr? sc "version" == some scope.version
   | none => false
+
+private def promiseResolved (p : IO.Promise Unit) (timeoutMs : Nat := 3000) : IO Bool := do
+  match ← awaitTask p.result? timeoutMs with
+  | some (some ()) => pure true
+  | _ => pure false
+
+private def awaitExact {α : Type} (t : Task (Except IO.Error α)) : IO α := do
+  match t.get with
+  | Except.ok value => pure value
+  | Except.error err => throw err
+
+private def taskOk {α : Type} : Option (Except IO.Error α) → Bool
+  | some (Except.ok _) => true
+  | _ => false
+
+private def releaseOnce (guard : IO.Ref Bool) (release : IO.Promise Unit) : IO Unit := do
+  let done ← guard.get
+  if !done then
+    guard.set true
+    release.resolve ()
+
+private def jBool? (j : Lean.Json) : Option Bool :=
+  match j with
+  | Lean.Json.bool b => some b
+  | _ => none
+
+private def fieldBool? (j : Lean.Json) (k : String) : Option Bool :=
+  (jObj? j k).bind jBool?
+
+private def parsedRows? (chunks : List String) : Option (List Lean.Json) :=
+  chunks.mapM fun chunk => parseObj? (chunk.trimAscii.toString)
+
+private def logRowBody? (row : Lean.Json) : Option String :=
+  if fieldStr? row "signal" == some "log" then fieldStr? row "body" else none
+
+private def metricSumCoreOk (row : Lean.Json) (name : String) (value : String) : Bool :=
+  fieldStr? row "signal" == some "metric" &&
+    fieldStr? row "metric_kind" == some "sum" &&
+    fieldStr? row "name" == some name &&
+    fieldStr? row "value" == some value &&
+    fieldStr? row "temporality" == some "cumulative" &&
+    fieldBool? row "monotonic" == some true
+
+private def metricSumRowOk (row : Lean.Json) (name : String) (value : String)
+    (baseUnix : Nat) (allowedTimes : List String) : Bool :=
+  metricSumCoreOk row name value &&
+    fieldStr? row "start_unix_nano" == some (toString baseUnix) &&
+    (let t := fieldStr? row "time_unix_nano"
+     let ts := fieldStr? row "timestamp_unix_nano"
+     t == ts &&
+       match t with
+       | some s => allowedTimes.contains s
+       | none => false)
+
+private def sinkStatsFor? (stats : List (String × SinkStats)) (name : String) :
+    Option SinkStats :=
+  (stats.find? (fun entry => entry.1 == name)).map (fun entry => entry.2)
+
+private def sinkNamed? (logger : Logger) (name : String) : IO (Option SinkStats) := do
+  pure (sinkStatsFor? (← Logger.sinkStats logger) name)
+
+private structure BlockingWriter where
+  started : IO.Promise Unit
+  release : IO.Promise Unit
+  firstFinished : IO.Promise Unit
+  chunks : IO.Ref (List String)
+  calls : IO.Ref Nat
+  releaseGuard : IO.Ref Bool
+  write : String → IO Unit
+
+private def mkBlockingWriter : IO BlockingWriter := do
+  let started ← IO.Promise.new
+  let release ← IO.Promise.new
+  let firstFinished ← IO.Promise.new
+  let chunks ← IO.mkRef ([] : List String)
+  let calls ← IO.mkRef (0 : Nat)
+  let releaseGuard ← IO.mkRef false
+  let write : String → IO Unit := fun chunk => do
+    let n ← calls.get
+    calls.set (n + 1)
+    if n == 0 then
+      started.resolve ()
+      let _ ← IO.wait release.result?
+      chunks.modify (· ++ [chunk])
+      firstFinished.resolve ()
+    else
+      chunks.modify (· ++ [chunk])
+  pure
+    { started := started
+      release := release
+      firstFinished := firstFinished
+      chunks := chunks
+      calls := calls
+      releaseGuard := releaseGuard
+      write := write }
+
+private def releaseWriter (w : BlockingWriter) : IO Unit :=
+  releaseOnce w.releaseGuard w.release
+
+private def mkTimeoutOpts (clock : Clock) (consoleWrite stdoutWrite : String → IO Unit)
+    (failures : IO.Ref (List ExportFailure)) (warns : IO.Ref (List String)) : Options :=
+  { clock := clock
+    consoleWrite := consoleWrite
+    errorReporter := fun failure => failures.modify (· ++ [failure])
+    newTraceId := pure fixedTraceId
+    newSpanId := pure fixedSpanId
+    warn := fun message => warns.modify (· ++ [message])
+    stdoutWrite := stdoutWrite }
+
+private def timeoutExportFailure (signal : Signal) : ExportFailure :=
+  { signal := signal
+    error :=
+      { operation := "export"
+        message := "export timed out after 25 ms"
+        details := "timeout"
+        status := none } }
+
+private def timeoutCollectFailure : ExportFailure :=
+  { signal := .metrics
+    error :=
+      { operation := "collect"
+        message := "metric collection timed out after 25 ms"
+        details := "timeout"
+        status := none } }
+
+private structure BlockingCollectClock where
+  clock : Clock
+  manual : Otel.Testing.ManualClock
+  firstStarted : IO.Promise Unit
+  secondStarted : IO.Promise Unit
+  release : IO.Promise Unit
+  released : IO.Ref Bool
+  releaseGuard : IO.Ref Bool
+
+private def mkBlockingCollectClock (baseUnix freshUnix staleUnix : Nat) :
+    IO BlockingCollectClock := do
+  let manual ← Otel.Testing.ManualClock.new baseUnix 0
+  let firstStarted ← IO.Promise.new
+  let secondStarted ← IO.Promise.new
+  let release ← IO.Promise.new
+  let released ← IO.mkRef false
+  let releaseGuard ← IO.mkRef false
+  let created ← IO.mkRef false
+  let blockedCount ← IO.mkRef (0 : Nat)
+  let nowUnixNanos : IO Nat := do
+    if ← released.get then
+      pure freshUnix
+    else
+      if !(← created.get) then
+        created.set true
+        pure baseUnix
+      else
+        let k ← blockedCount.get
+        blockedCount.set (k + 1)
+        if k == 0 then
+          firstStarted.resolve ()
+        else if k == 1 then
+          secondStarted.resolve ()
+        let _ ← IO.wait release.result?
+        pure staleUnix
+  pure
+    { clock := { nowUnixNanos := nowUnixNanos, monoNanos := manual.monoNanos }
+      manual := manual
+      firstStarted := firstStarted
+      secondStarted := secondStarted
+      release := release
+      released := released
+      releaseGuard := releaseGuard }
+
+private def releaseCollectClock (c : BlockingCollectClock) : IO Unit := do
+  c.released.set true
+  releaseOnce c.releaseGuard c.release
+
 private def checkIn2 (h : Harness) : IO Unit := do
   let te ← mkTestEnv
   let bundles ← IO.mkRef ([] : List Otel.Install.Telemetry)
@@ -1038,6 +1211,932 @@ private def checkInDefaultNoBackend (h : Harness) : IO Unit := do
     shutdownAll bundles
     inCleanRoot root
 
+def checkInTimeoutTrace (h : Harness) : IO Unit := do
+  let w ← mkBlockingWriter
+  let failures ← IO.mkRef ([] : List ExportFailure)
+  let warns ← IO.mkRef ([] : List String)
+  let out ← IO.mkRef ([] : List String)
+  let manual ← Otel.Testing.ManualClock.new 1700000000000000000 0
+  let env : List (String × String) :=
+    [ ("OTEL_TRACES_EXPORTER", "console")
+    , ("OTEL_LOGS_EXPORTER", "none")
+    , ("OTEL_METRICS_EXPORTER", "none")
+    , ("OTEL_CONSOLE_FORMAT", "flat")
+    , ("OTEL_BSP_SCHEDULE_DELAY", "0")
+    , ("OTEL_BSP_EXPORT_TIMEOUT", "25")
+    , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
+  let parsed := Config.parse env
+  let opts := mkTimeoutOpts manual.clock w.write
+    (fun chunk => out.modify (· ++ [chunk])) failures warns
+  checkEq h "IN12 parse warnings empty" parsed.warnings ([] : List Warning)
+  checkEq h "IN12 parsed batch export timeout" parsed.config.batch.exportTimeoutMs 25
+  let bundle ← Otel.Install.installFromParseResult parsed opts
+  try
+    let expected := timeoutExportFailure .traces
+    checkEq h "IN12 warnings noExporter logs metrics" bundle.warnings
+      [InstallWarning.noExporter [Signal.logs, Signal.metrics]]
+    checkEq h "IN12 active signals traces only" bundle.activeSignals [Signal.traces]
+    let warnsAfterInstall ← warns.get
+    checkEq h "IN12 install warns emitted once" warnsAfterInstall
+      (bundle.warnings.map InstallWarning.message)
+    let spanOld ← bundle.tracer.startSpan "in12-old"
+    spanOld.endSpan
+    let flushTask ← IO.asTask bundle.flush
+    checkEq h "IN12 blocked writer started" (← promiseResolved w.started 3000) true
+    checkEq h "IN12 flush pending before clock advance" (← IO.hasFinished flushTask) false
+    checkEq h "IN12 failures empty before timeout"
+      (← failures.get) ([] : List ExportFailure)
+    checkEq h "IN12 calls one before timeout" (← w.calls.get) 1
+    checkEq h "IN12 chunks empty before release" (← w.chunks.get) ([] : List String)
+    manual.advanceMonoNanos 25_000_000
+    let _ ← awaitExact flushTask
+    checkEq h "IN12 timeout reported exact failure" (← failures.get) [expected]
+    checkEq h "IN12 chunks still empty after timeout" (← w.chunks.get) ([] : List String)
+    checkEq h "IN12 calls still one after timeout" (← w.calls.get) 1
+    let spanNew ← bundle.tracer.startSpan "in12-new"
+    spanNew.endSpan
+    let flushTask2 ← IO.asTask bundle.flush
+    let _ ← awaitExact flushTask2
+    checkEq h "IN12 single failure after second flush" (← failures.get) [expected]
+    checkEq h "IN12 calls two after second flush" (← w.calls.get) 2
+    let chunksAfterSecond ← w.chunks.get
+    let secondRowOk :=
+      match parsedRows? chunksAfterSecond with
+      | some [row] =>
+          fieldStr? row "signal" == some "trace" &&
+            fieldStr? row "name" == some "in12-new"
+      | _ => false
+    checkEq h "IN12 second flush wrote flat trace row for in12-new" secondRowOk true
+    releaseWriter w
+    checkEq h "IN12 first writer resumed after release"
+      (← promiseResolved w.firstFinished 3000) true
+    let chunksFinal ← w.chunks.get
+    let finalRowsOk :=
+      match parsedRows? chunksFinal with
+      | some [r1, r2] =>
+          fieldStr? r1 "signal" == some "trace" &&
+            fieldStr? r1 "name" == some "in12-new" &&
+            fieldStr? r2 "signal" == some "trace" &&
+            fieldStr? r2 "name" == some "in12-old"
+      | _ => false
+    checkEq h "IN12 rows order new then old" finalRowsOk true
+    checkEq h "IN12 calls still two after release" (← w.calls.get) 2
+    checkEq h "IN12 failures unchanged after release" (← failures.get) [expected]
+    checkEq h "IN12 no stdout writes" (← out.get) ([] : List String)
+    checkEq h "IN12 warn ref unaffected by timeout" (← warns.get) warnsAfterInstall
+    checkEq h "IN12 shutdown bounded" ((← runBounded bundle.shutdown 3000) == some ()) true
+    checkEq h "IN12 failures unchanged after shutdown" (← failures.get) [expected]
+    checkEq h "IN12 repeated shutdown bounded"
+      ((← runBounded bundle.shutdown 3000) == some ()) true
+  finally
+    releaseWriter w
+    let _ ← runBounded bundle.shutdown 3000
+  let w0 ← mkBlockingWriter
+  let failures0 ← IO.mkRef ([] : List ExportFailure)
+  let warns0 ← IO.mkRef ([] : List String)
+  let out0 ← IO.mkRef ([] : List String)
+  let manual0 ← Otel.Testing.ManualClock.new 1700000000000000000 0
+  let env0 : List (String × String) :=
+    [ ("OTEL_TRACES_EXPORTER", "console")
+    , ("OTEL_LOGS_EXPORTER", "none")
+    , ("OTEL_METRICS_EXPORTER", "none")
+    , ("OTEL_CONSOLE_FORMAT", "flat")
+    , ("OTEL_BSP_SCHEDULE_DELAY", "0")
+    , ("OTEL_BSP_EXPORT_TIMEOUT", "0")
+    , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
+  let parsed0 := Config.parse env0
+  let opts0 := mkTimeoutOpts manual0.clock w0.write
+    (fun chunk => out0.modify (· ++ [chunk])) failures0 warns0
+  checkEq h "IN12 zero parsed batch export timeout" parsed0.config.batch.exportTimeoutMs 0
+  let bundle0 ← Otel.Install.installFromParseResult parsed0 opts0
+  try
+    let spanZero ← bundle0.tracer.startSpan "in12-zero"
+    spanZero.endSpan
+    let flushTask0 ← IO.asTask bundle0.flush
+    checkEq h "IN12 zero blocked writer started" (← promiseResolved w0.started 3000) true
+    manual0.advanceMonoNanos 100_000_000
+    checkEq h "IN12 zero flush stays pending past would-be deadline"
+      (← awaitTask flushTask0 150).isNone true
+    checkEq h "IN12 zero failures empty while pending"
+      (← failures0.get) ([] : List ExportFailure)
+    checkEq h "IN12 zero calls one while pending" (← w0.calls.get) 1
+    checkEq h "IN12 zero chunks empty while pending" (← w0.chunks.get) ([] : List String)
+    releaseWriter w0
+    checkEq h "IN12 zero flush completes after release"
+      (taskOk (← awaitTask flushTask0 3000)) true
+    checkEq h "IN12 zero failures empty after release"
+      (← failures0.get) ([] : List ExportFailure)
+    checkEq h "IN12 zero calls one after release" (← w0.calls.get) 1
+    checkEq h "IN12 zero first writer finished"
+      (← promiseResolved w0.firstFinished 3000) true
+    let chunksZero ← w0.chunks.get
+    let zeroRowsOk :=
+      match parsedRows? chunksZero with
+      | some [row] =>
+          fieldStr? row "signal" == some "trace" &&
+            fieldStr? row "name" == some "in12-zero"
+      | _ => false
+    checkEq h "IN12 zero wrote one parsed trace row" zeroRowsOk true
+    checkEq h "IN12 zero shutdown bounded"
+      ((← runBounded bundle0.shutdown 3000) == some ()) true
+    checkEq h "IN12 zero failures empty after shutdown"
+      (← failures0.get) ([] : List ExportFailure)
+  finally
+    releaseWriter w0
+    let _ ← runBounded bundle0.shutdown 3000
+
+def checkInTimeoutLogQueue (h : Harness) : IO Unit := do
+  let w ← mkBlockingWriter
+  let failures ← IO.mkRef ([] : List ExportFailure)
+  let warns ← IO.mkRef ([] : List String)
+  let out ← IO.mkRef ([] : List String)
+  let manual ← Otel.Testing.ManualClock.new 1700000000000000000 0
+  let env : List (String × String) :=
+    [ ("OTEL_TRACES_EXPORTER", "none")
+    , ("OTEL_LOGS_EXPORTER", "console")
+    , ("OTEL_METRICS_EXPORTER", "none")
+    , ("OTEL_CONSOLE_FORMAT", "flat")
+    , ("OTEL_BSP_SCHEDULE_DELAY", "0")
+    , ("OTEL_BSP_EXPORT_TIMEOUT", "25")
+    , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
+  let parsed := Config.parse env
+  let opts := mkTimeoutOpts manual.clock w.write
+    (fun chunk => out.modify (· ++ [chunk])) failures warns
+  checkEq h "IN13 parse warnings empty" parsed.warnings ([] : List Warning)
+  checkEq h "IN13 parsed batch export timeout" parsed.config.batch.exportTimeoutMs 25
+  let bundle ← Otel.Install.installFromParseResult parsed opts
+  try
+    checkEq h "IN13 warnings noExporter traces metrics" bundle.warnings
+      [InstallWarning.noExporter [Signal.traces, Signal.metrics]]
+    checkEq h "IN13 active signals logs only" bundle.activeSignals [Signal.logs]
+    checkEq h "IN13 logger has export queue" bundle.logger.queue.isSome true
+    checkEq h "IN13 logger has no sinks" (← Logger.sinkStats bundle.logger)
+      ([] : List (String × SinkStats))
+    match bundle.logger.queue with
+    | none => checkEq h "IN13 logger queue present" false true
+    | some queue =>
+        Logger.info bundle.logger (Value.string "in13-old")
+        let flushTask ← IO.asTask bundle.flush
+        checkEq h "IN13 blocked writer started" (← promiseResolved w.started 3000) true
+        checkEq h "IN13 flush pending before clock advance"
+          (← IO.hasFinished flushTask) false
+        let s0 ← queue.stats
+        checkEq h "IN13 stats while in flight"
+          (s0.accepted, s0.inFlightRecords, s0.pendingRecords,
+            s0.failedBatches, s0.exportedRecords)
+          (1, 1, 0, 0, 0)
+        checkEq h "IN13 chunks empty before release" (← w.chunks.get) ([] : List String)
+        checkEq h "IN13 calls one before release" (← w.calls.get) 1
+        checkEq h "IN13 failures empty before timeout"
+          (← failures.get) ([] : List ExportFailure)
+        manual.advanceMonoNanos 25_000_000
+        let _ ← awaitExact flushTask
+        let expected := timeoutExportFailure .logs
+        checkEq h "IN13 timeout reported exact failure" (← failures.get) [expected]
+        let s1 ← queue.stats
+        checkEq h "IN13 stats after timeout"
+          (s1.accepted, s1.exportedRecords, s1.failedRecords,
+            s1.failedBatches, s1.pendingRecords, s1.inFlightRecords)
+          (1, 0, 1, 1, 0, 0)
+        checkEq h "IN13 lifecycle flags after timeout"
+          (s1.flushPending, s1.shutdownRequested, s1.stopped)
+          (false, false, false)
+        checkEq h "IN13 chunks empty after timeout" (← w.chunks.get) ([] : List String)
+        checkEq h "IN13 calls one after timeout" (← w.calls.get) 1
+        Logger.info bundle.logger (Value.string "in13-new")
+        let flushTask2 ← IO.asTask bundle.flush
+        let _ ← awaitExact flushTask2
+        checkEq h "IN13 failures unchanged after second flush"
+          (← failures.get) [expected]
+        let chunksAfterSecond ← w.chunks.get
+        let secondRowOk :=
+          match parsedRows? chunksAfterSecond with
+          | some [row] => logRowBody? row == some "in13-new"
+          | _ => false
+        checkEq h "IN13 second flush wrote one parsed log row for in13-new"
+          secondRowOk true
+        checkEq h "IN13 calls two after second flush" (← w.calls.get) 2
+        let s2 ← queue.stats
+        checkEq h "IN13 stats after second flush"
+          (s2.accepted, s2.exportedRecords, s2.failedRecords,
+            s2.failedBatches, s2.pendingRecords, s2.inFlightRecords)
+          (2, 1, 1, 1, 0, 0)
+        releaseWriter w
+        checkEq h "IN13 first writer resumed after release"
+          (← promiseResolved w.firstFinished 3000) true
+        let chunksFinal ← w.chunks.get
+        let finalBodiesOk :=
+          match parsedRows? chunksFinal with
+          | some [r1, r2] =>
+              logRowBody? r1 == some "in13-new" &&
+                logRowBody? r2 == some "in13-old"
+          | _ => false
+        checkEq h "IN13 chunks bodies new then old" finalBodiesOk true
+        checkEq h "IN13 calls still two after release" (← w.calls.get) 2
+        let s3 ← queue.stats
+        checkEq h "IN13 late abandoned completion does not alter stats"
+          (s3.accepted, s3.exportedRecords, s3.failedRecords,
+            s3.failedBatches, s3.pendingRecords, s3.inFlightRecords)
+          (2, 1, 1, 1, 0, 0)
+        checkEq h "IN13 failures unchanged after release"
+          (← failures.get) [expected]
+        checkEq h "IN13 shutdown bounded"
+          ((← runBounded bundle.shutdown 3000) == some ()) true
+        let s4 ← queue.stats
+        checkEq h "IN13 shutdown stops queue" s4.stopped true
+        checkEq h "IN13 failures unchanged after shutdown"
+          (← failures.get) [expected]
+  finally
+    releaseWriter w
+    let _ ← runBounded bundle.shutdown 3000
+  let w0 ← mkBlockingWriter
+  let failures0 ← IO.mkRef ([] : List ExportFailure)
+  let warns0 ← IO.mkRef ([] : List String)
+  let out0 ← IO.mkRef ([] : List String)
+  let manual0 ← Otel.Testing.ManualClock.new 1700000000000000000 0
+  let env0 : List (String × String) :=
+    [ ("OTEL_TRACES_EXPORTER", "none")
+    , ("OTEL_LOGS_EXPORTER", "console")
+    , ("OTEL_METRICS_EXPORTER", "none")
+    , ("OTEL_CONSOLE_FORMAT", "flat")
+    , ("OTEL_BSP_SCHEDULE_DELAY", "0")
+    , ("OTEL_BSP_EXPORT_TIMEOUT", "0")
+    , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
+  let parsed0 := Config.parse env0
+  let opts0 := mkTimeoutOpts manual0.clock w0.write
+    (fun chunk => out0.modify (· ++ [chunk])) failures0 warns0
+  checkEq h "IN13 zero parsed batch export timeout" parsed0.config.batch.exportTimeoutMs 0
+  let bundle0 ← Otel.Install.installFromParseResult parsed0 opts0
+  try
+    match bundle0.logger.queue with
+    | none => checkEq h "IN13 zero logger queue present" false true
+    | some queue =>
+        Logger.info bundle0.logger (Value.string "in13-zero")
+        let flushTask0 ← IO.asTask bundle0.flush
+        checkEq h "IN13 zero blocked writer started"
+          (← promiseResolved w0.started 3000) true
+        manual0.advanceMonoNanos 100_000_000
+        checkEq h "IN13 zero flush stays pending past would-be deadline"
+          (← awaitTask flushTask0 150).isNone true
+        checkEq h "IN13 zero failures empty while pending"
+          (← failures0.get) ([] : List ExportFailure)
+        let z0 ← queue.stats
+        checkEq h "IN13 zero stats while pending"
+          (z0.accepted, z0.exportedRecords, z0.failedBatches, z0.inFlightRecords)
+          (1, 0, 0, 1)
+        releaseWriter w0
+        checkEq h "IN13 zero flush completes after release"
+          (taskOk (← awaitTask flushTask0 3000)) true
+        checkEq h "IN13 zero failures empty after release"
+          (← failures0.get) ([] : List ExportFailure)
+        let z1 ← queue.stats
+        checkEq h "IN13 zero stats after release"
+          (z1.accepted, z1.exportedRecords, z1.failedRecords,
+            z1.failedBatches, z1.pendingRecords, z1.inFlightRecords)
+          (1, 1, 0, 0, 0, 0)
+        let chunksZero ← w0.chunks.get
+        let zeroRowOk :=
+          match parsedRows? chunksZero with
+          | some [row] => logRowBody? row == some "in13-zero"
+          | _ => false
+        checkEq h "IN13 zero wrote one parsed log row" zeroRowOk true
+        checkEq h "IN13 zero shutdown bounded"
+          ((← runBounded bundle0.shutdown 3000) == some ()) true
+        checkEq h "IN13 zero failures empty after shutdown"
+          (← failures0.get) ([] : List ExportFailure)
+  finally
+    releaseWriter w0
+    let _ ← runBounded bundle0.shutdown 3000
+
+def checkInTimeoutLogSink (h : Harness) : IO Unit := do
+  let wA ← mkBlockingWriter
+  let failuresA ← IO.mkRef ([] : List ExportFailure)
+  let warnsA ← IO.mkRef ([] : List String)
+  let stdoutA ← IO.mkRef ([] : List String)
+  let manualA ← Otel.Testing.ManualClock.new 1700000000000000000 0
+  let envA : List (String × String) :=
+    [ ("OTEL_TRACES_EXPORTER", "none")
+    , ("OTEL_LOGS_EXPORTER", "console")
+    , ("OTEL_METRICS_EXPORTER", "none")
+    , ("OTEL_CONSOLE_FORMAT", "flat")
+    , ("OTEL_BSP_SCHEDULE_DELAY", "0")
+    , ("OTEL_BSP_EXPORT_TIMEOUT", "25")
+    , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
+  let parsedA := Config.parse envA
+  let optsA := mkTimeoutOpts manualA.clock wA.write
+    (fun chunk => stdoutA.modify (· ++ [chunk])) failuresA warnsA
+  checkEq h "IN15A parse warnings empty" parsedA.warnings ([] : List Warning)
+  let configA :=
+    { parsedA.config with
+      logSinks := [({ kind := .stdout, enabled := false } : LogSinkConfig)] }
+  let bundleA ← Otel.Install.installFromParseResult
+    { parsedA with config := configA } optsA
+  try
+    let expected := timeoutExportFailure .logs
+    checkEq h "IN15A active signals logs only" bundleA.activeSignals [Signal.logs]
+    checkEq h "IN15A sink names env-console then stdout"
+      ((← Logger.sinkStats bundleA.logger).map (fun entry => entry.1))
+      ["env-console", "stdout"]
+    Logger.info bundleA.logger (Value.string "in15a-old")
+    let flushTask ← IO.asTask bundleA.flush
+    checkEq h "IN15A blocked writer started" (← promiseResolved wA.started 3000) true
+    checkEq h "IN15A env-console stats in flight"
+      ((← sinkNamed? bundleA.logger "env-console").map (fun s =>
+        (s.accepted, s.inFlightRecords, s.pendingRecords, s.failedBatches)))
+      (some (1, 1, 0, 0))
+    manualA.advanceMonoNanos 25_000_000
+    let _ ← awaitExact flushTask
+    checkEq h "IN15A timeout reported exact failure" (← failuresA.get) [expected]
+    checkEq h "IN15A env-console stats after timeout"
+      ((← sinkNamed? bundleA.logger "env-console").map (fun s =>
+        (s.accepted, s.exportedRecords, s.failedRecords,
+          s.failedBatches, s.pendingRecords, s.inFlightRecords)))
+      (some (1, 0, 1, 1, 0, 0))
+    checkEq h "IN15A stdout ref still empty after timeout"
+      (← stdoutA.get) ([] : List String)
+    checkEq h "IN15A chunks empty after timeout" (← wA.chunks.get) ([] : List String)
+    checkEq h "IN15A calls one after timeout" (← wA.calls.get) 1
+    Logger.info bundleA.logger (Value.string "in15a-new")
+    let flushTask2 ← IO.asTask bundleA.flush
+    let _ ← awaitExact flushTask2
+    checkEq h "IN15A failures unchanged after second flush"
+      (← failuresA.get) [expected]
+    let chunksAfterSecond ← wA.chunks.get
+    let secondRowOk :=
+      match parsedRows? chunksAfterSecond with
+      | some [row] => logRowBody? row == some "in15a-new"
+      | _ => false
+    checkEq h "IN15A second flush wrote one parsed log row for in15a-new"
+      secondRowOk true
+    checkEq h "IN15A env-console stats after second flush"
+      ((← sinkNamed? bundleA.logger "env-console").map (fun s =>
+        (s.accepted, s.exportedRecords, s.failedRecords,
+          s.failedBatches, s.pendingRecords, s.inFlightRecords)))
+      (some (2, 1, 1, 1, 0, 0))
+    releaseWriter wA
+    checkEq h "IN15A first writer resumed after release"
+      (← promiseResolved wA.firstFinished 3000) true
+    let chunksFinal ← wA.chunks.get
+    let finalBodiesOk :=
+      match parsedRows? chunksFinal with
+      | some [r1, r2] =>
+          logRowBody? r1 == some "in15a-new" &&
+            logRowBody? r2 == some "in15a-old"
+      | _ => false
+    checkEq h "IN15A chunks bodies new then old" finalBodiesOk true
+    checkEq h "IN15A calls still two after release" (← wA.calls.get) 2
+    checkEq h "IN15A env-console stats unchanged after release"
+      ((← sinkNamed? bundleA.logger "env-console").map (fun s =>
+        (s.accepted, s.exportedRecords, s.failedRecords,
+          s.failedBatches, s.pendingRecords, s.inFlightRecords)))
+      (some (2, 1, 1, 1, 0, 0))
+    checkEq h "IN15A shutdown bounded"
+      ((← runBounded bundleA.shutdown 3000) == some ()) true
+    checkEq h "IN15A shutdown stopped and requested"
+      ((← sinkNamed? bundleA.logger "env-console").map (fun s =>
+        (s.stopped, s.shutdownRequested)))
+      (some (true, true))
+    checkEq h "IN15A failures unchanged after shutdown"
+      (← failuresA.get) [expected]
+  finally
+    releaseWriter wA
+    let _ ← runBounded bundleA.shutdown 3000
+  let wA0 ← mkBlockingWriter
+  let failuresA0 ← IO.mkRef ([] : List ExportFailure)
+  let warnsA0 ← IO.mkRef ([] : List String)
+  let stdoutA0 ← IO.mkRef ([] : List String)
+  let manualA0 ← Otel.Testing.ManualClock.new 1700000000000000000 0
+  let envA0 : List (String × String) :=
+    [ ("OTEL_TRACES_EXPORTER", "none")
+    , ("OTEL_LOGS_EXPORTER", "console")
+    , ("OTEL_METRICS_EXPORTER", "none")
+    , ("OTEL_CONSOLE_FORMAT", "flat")
+    , ("OTEL_BSP_SCHEDULE_DELAY", "0")
+    , ("OTEL_BSP_EXPORT_TIMEOUT", "0")
+    , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
+  let parsedA0 := Config.parse envA0
+  let optsA0 := mkTimeoutOpts manualA0.clock wA0.write
+    (fun chunk => stdoutA0.modify (· ++ [chunk])) failuresA0 warnsA0
+  let configA0 :=
+    { parsedA0.config with
+      logSinks := [({ kind := .stdout, enabled := false } : LogSinkConfig)] }
+  let bundleA0 ← Otel.Install.installFromParseResult
+    { parsedA0 with config := configA0 } optsA0
+  try
+    Logger.info bundleA0.logger (Value.string "in15a-zero")
+    let flushTask0 ← IO.asTask bundleA0.flush
+    checkEq h "IN15A zero blocked writer started"
+      (← promiseResolved wA0.started 3000) true
+    manualA0.advanceMonoNanos 100_000_000
+    checkEq h "IN15A zero flush stays pending past would-be deadline"
+      (← awaitTask flushTask0 150).isNone true
+    checkEq h "IN15A zero failures empty while pending"
+      (← failuresA0.get) ([] : List ExportFailure)
+    checkEq h "IN15A zero env-console stats while pending"
+      ((← sinkNamed? bundleA0.logger "env-console").map (fun s =>
+        (s.accepted, s.inFlightRecords, s.failedBatches)))
+      (some (1, 1, 0))
+    releaseWriter wA0
+    checkEq h "IN15A zero flush completes after release"
+      (taskOk (← awaitTask flushTask0 3000)) true
+    checkEq h "IN15A zero failures empty after release"
+      (← failuresA0.get) ([] : List ExportFailure)
+    checkEq h "IN15A zero env-console stats after release"
+      ((← sinkNamed? bundleA0.logger "env-console").map (fun s =>
+        (s.accepted, s.exportedRecords, s.failedRecords,
+          s.failedBatches, s.pendingRecords, s.inFlightRecords)))
+      (some (1, 1, 0, 0, 0, 0))
+    let chunksZero ← wA0.chunks.get
+    let zeroRowOk :=
+      match parsedRows? chunksZero with
+      | some [row] => logRowBody? row == some "in15a-zero"
+      | _ => false
+    checkEq h "IN15A zero wrote one parsed log row" zeroRowOk true
+    checkEq h "IN15A zero shutdown bounded"
+      ((← runBounded bundleA0.shutdown 3000) == some ()) true
+    checkEq h "IN15A zero failures empty after shutdown"
+      (← failuresA0.get) ([] : List ExportFailure)
+  finally
+    releaseWriter wA0
+    let _ ← runBounded bundleA0.shutdown 3000
+  let wB ← mkBlockingWriter
+  let failuresB ← IO.mkRef ([] : List ExportFailure)
+  let warnsB ← IO.mkRef ([] : List String)
+  let consoleB ← IO.mkRef ([] : List String)
+  let manualB ← Otel.Testing.ManualClock.new 1700000000000000000 0
+  let envB : List (String × String) :=
+    [ ("OTEL_TRACES_EXPORTER", "none")
+    , ("OTEL_LOGS_EXPORTER", "none")
+    , ("OTEL_METRICS_EXPORTER", "none")
+    , ("OTEL_CONSOLE_FORMAT", "flat")
+    , ("OTEL_BSP_SCHEDULE_DELAY", "0")
+    , ("OTEL_BSP_EXPORT_TIMEOUT", "25")
+    , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
+  let parsedB := Config.parse envB
+  let optsB := mkTimeoutOpts manualB.clock
+    (fun chunk => consoleB.modify (· ++ [chunk])) wB.write failuresB warnsB
+  checkEq h "IN15B parse warnings empty" parsedB.warnings ([] : List Warning)
+  let configB :=
+    { parsedB.config with
+      logSinks :=
+        [({ kind := .stdout
+            format := some .flat
+            delivery := .async (capacity := 8) (batchSize := 1)
+              (batchDelayMillis := 0) } : LogSinkConfig)] }
+  let bundleB ← Otel.Install.installFromParseResult
+    { parsedB with config := configB } optsB
+  try
+    let expected := timeoutExportFailure .logs
+    checkEq h "IN15B active signals logs only" bundleB.activeSignals [Signal.logs]
+    checkEq h "IN15B sink names stdout"
+      ((← Logger.sinkStats bundleB.logger).map (fun entry => entry.1))
+      ["stdout"]
+    Logger.info bundleB.logger (Value.string "in15b-old")
+    let flushTask ← IO.asTask bundleB.flush
+    checkEq h "IN15B blocked writer started" (← promiseResolved wB.started 3000) true
+    checkEq h "IN15B stdout stats in flight"
+      ((← sinkNamed? bundleB.logger "stdout").map (fun s =>
+        (s.accepted, s.inFlightRecords, s.pendingRecords, s.failedBatches)))
+      (some (1, 1, 0, 0))
+    manualB.advanceMonoNanos 25_000_000
+    let _ ← awaitExact flushTask
+    checkEq h "IN15B timeout reported exact failure" (← failuresB.get) [expected]
+    checkEq h "IN15B stdout stats after timeout"
+      ((← sinkNamed? bundleB.logger "stdout").map (fun s =>
+        (s.accepted, s.exportedRecords, s.failedRecords,
+          s.failedBatches, s.pendingRecords, s.inFlightRecords)))
+      (some (1, 0, 1, 1, 0, 0))
+    checkEq h "IN15B console ref still empty after timeout"
+      (← consoleB.get) ([] : List String)
+    checkEq h "IN15B chunks empty after timeout" (← wB.chunks.get) ([] : List String)
+    checkEq h "IN15B calls one after timeout" (← wB.calls.get) 1
+    Logger.info bundleB.logger (Value.string "in15b-new")
+    let flushTask2 ← IO.asTask bundleB.flush
+    let _ ← awaitExact flushTask2
+    checkEq h "IN15B failures unchanged after second flush"
+      (← failuresB.get) [expected]
+    let chunksAfterSecond ← wB.chunks.get
+    let secondRowOk :=
+      match parsedRows? chunksAfterSecond with
+      | some [row] => logRowBody? row == some "in15b-new"
+      | _ => false
+    checkEq h "IN15B second flush wrote one parsed log row for in15b-new"
+      secondRowOk true
+    checkEq h "IN15B stdout stats after second flush"
+      ((← sinkNamed? bundleB.logger "stdout").map (fun s =>
+        (s.accepted, s.exportedRecords, s.failedRecords,
+          s.failedBatches, s.pendingRecords, s.inFlightRecords)))
+      (some (2, 1, 1, 1, 0, 0))
+    releaseWriter wB
+    checkEq h "IN15B first writer resumed after release"
+      (← promiseResolved wB.firstFinished 3000) true
+    let chunksFinal ← wB.chunks.get
+    let finalBodiesOk :=
+      match parsedRows? chunksFinal with
+      | some [r1, r2] =>
+          logRowBody? r1 == some "in15b-new" &&
+            logRowBody? r2 == some "in15b-old"
+      | _ => false
+    checkEq h "IN15B chunks bodies new then old" finalBodiesOk true
+    checkEq h "IN15B calls still two after release" (← wB.calls.get) 2
+    checkEq h "IN15B stdout stats unchanged after release"
+      ((← sinkNamed? bundleB.logger "stdout").map (fun s =>
+        (s.accepted, s.exportedRecords, s.failedRecords,
+          s.failedBatches, s.pendingRecords, s.inFlightRecords)))
+      (some (2, 1, 1, 1, 0, 0))
+    checkEq h "IN15B shutdown bounded"
+      ((← runBounded bundleB.shutdown 3000) == some ()) true
+    checkEq h "IN15B shutdown stopped sink"
+      ((← sinkNamed? bundleB.logger "stdout").map (fun s => s.stopped))
+      (some true)
+    checkEq h "IN15B failures unchanged after shutdown"
+      (← failuresB.get) [expected]
+  finally
+    releaseWriter wB
+    let _ ← runBounded bundleB.shutdown 3000
+  let wB0 ← mkBlockingWriter
+  let failuresB0 ← IO.mkRef ([] : List ExportFailure)
+  let warnsB0 ← IO.mkRef ([] : List String)
+  let consoleB0 ← IO.mkRef ([] : List String)
+  let manualB0 ← Otel.Testing.ManualClock.new 1700000000000000000 0
+  let envB0 : List (String × String) :=
+    [ ("OTEL_TRACES_EXPORTER", "none")
+    , ("OTEL_LOGS_EXPORTER", "none")
+    , ("OTEL_METRICS_EXPORTER", "none")
+    , ("OTEL_CONSOLE_FORMAT", "flat")
+    , ("OTEL_BSP_SCHEDULE_DELAY", "0")
+    , ("OTEL_BSP_EXPORT_TIMEOUT", "0")
+    , ("OTEL_METRIC_EXPORT_INTERVAL", "0") ]
+  let parsedB0 := Config.parse envB0
+  let optsB0 := mkTimeoutOpts manualB0.clock
+    (fun chunk => consoleB0.modify (· ++ [chunk])) wB0.write failuresB0 warnsB0
+  let configB0 :=
+    { parsedB0.config with
+      logSinks :=
+        [({ kind := .stdout
+            format := some .flat
+            delivery := .async (capacity := 8) (batchSize := 1)
+              (batchDelayMillis := 0) } : LogSinkConfig)] }
+  let bundleB0 ← Otel.Install.installFromParseResult
+    { parsedB0 with config := configB0 } optsB0
+  try
+    Logger.info bundleB0.logger (Value.string "in15b-zero")
+    let flushTask0 ← IO.asTask bundleB0.flush
+    checkEq h "IN15B zero blocked writer started"
+      (← promiseResolved wB0.started 3000) true
+    manualB0.advanceMonoNanos 100_000_000
+    checkEq h "IN15B zero flush stays pending past would-be deadline"
+      (← awaitTask flushTask0 150).isNone true
+    checkEq h "IN15B zero failures empty while pending"
+      (← failuresB0.get) ([] : List ExportFailure)
+    checkEq h "IN15B zero stdout stats while pending"
+      ((← sinkNamed? bundleB0.logger "stdout").map (fun s =>
+        (s.accepted, s.failedBatches, s.exportedRecords, s.inFlightRecords)))
+      (some (1, 0, 0, 1))
+    releaseWriter wB0
+    checkEq h "IN15B zero flush completes after release"
+      (taskOk (← awaitTask flushTask0 3000)) true
+    checkEq h "IN15B zero failures empty after release"
+      (← failuresB0.get) ([] : List ExportFailure)
+    let chunksZero ← wB0.chunks.get
+    let zeroRowOk :=
+      match parsedRows? chunksZero with
+      | some [row] => logRowBody? row == some "in15b-zero"
+      | _ => false
+    checkEq h "IN15B zero wrote one parsed log row" zeroRowOk true
+    checkEq h "IN15B zero stdout stats after release"
+      ((← sinkNamed? bundleB0.logger "stdout").map (fun s =>
+        (s.accepted, s.exportedRecords, s.failedRecords,
+          s.failedBatches, s.pendingRecords, s.inFlightRecords)))
+      (some (1, 1, 0, 0, 0, 0))
+    checkEq h "IN15B zero shutdown bounded"
+      ((← runBounded bundleB0.shutdown 3000) == some ()) true
+    checkEq h "IN15B zero failures empty after shutdown"
+      (← failuresB0.get) ([] : List ExportFailure)
+  finally
+    releaseWriter wB0
+    let _ ← runBounded bundleB0.shutdown 3000
+
+def checkInTimeoutMetricQueue (h : Harness) : IO Unit := do
+  let w ← mkBlockingWriter
+  let failures ← IO.mkRef ([] : List ExportFailure)
+  let warns ← IO.mkRef ([] : List String)
+  let out ← IO.mkRef ([] : List String)
+  let manual ← Otel.Testing.ManualClock.new 1700000000000000000 0
+  let env : List (String × String) :=
+    [ ("OTEL_TRACES_EXPORTER", "none")
+    , ("OTEL_LOGS_EXPORTER", "none")
+    , ("OTEL_METRICS_EXPORTER", "console")
+    , ("OTEL_CONSOLE_FORMAT", "flat")
+    , ("OTEL_BSP_SCHEDULE_DELAY", "0")
+    , ("OTEL_METRIC_EXPORT_INTERVAL", "0")
+    , ("OTEL_METRIC_EXPORT_TIMEOUT", "25") ]
+  let parsed := Config.parse env
+  let opts := mkTimeoutOpts manual.clock w.write
+    (fun chunk => out.modify (· ++ [chunk])) failures warns
+  checkEq h "IN14 parse warnings empty" parsed.warnings ([] : List Warning)
+  checkEq h "IN14 parsed metric export timeout" parsed.config.metricExportTimeoutMs 25
+  let bundle ← Otel.Install.installFromParseResult parsed opts
+  try
+    let expected := timeoutExportFailure .metrics
+    checkEq h "IN14 warnings noExporter traces logs" bundle.warnings
+      [InstallWarning.noExporter [Signal.traces, Signal.logs]]
+    checkEq h "IN14 active signals metrics only" bundle.activeSignals [Signal.metrics]
+    let counter ← bundle.meter.counter "in14_metric" {}
+    counter.addInt 1
+    let flushTask ← IO.asTask bundle.flush
+    checkEq h "IN14 blocked writer started" (← promiseResolved w.started 3000) true
+    checkEq h "IN14 flush pending before clock advance" (← IO.hasFinished flushTask) false
+    checkEq h "IN14 failures empty before timeout"
+      (← failures.get) ([] : List ExportFailure)
+    checkEq h "IN14 calls one before timeout" (← w.calls.get) 1
+    checkEq h "IN14 chunks empty before release" (← w.chunks.get) ([] : List String)
+    manual.advanceMonoNanos 25_000_000
+    let _ ← awaitExact flushTask
+    checkEq h "IN14 timeout reported exact failure" (← failures.get) [expected]
+    checkEq h "IN14 chunks still empty after timeout" (← w.chunks.get) ([] : List String)
+    checkEq h "IN14 calls still one after timeout" (← w.calls.get) 1
+    counter.addInt 1
+    let flushTask2 ← IO.asTask bundle.flush
+    let _ ← awaitExact flushTask2
+    checkEq h "IN14 single failure after second flush" (← failures.get) [expected]
+    checkEq h "IN14 calls two after second flush" (← w.calls.get) 2
+    let chunksAfterSecond ← w.chunks.get
+    let secondRowOk :=
+      match parsedRows? chunksAfterSecond with
+      | some [row] => metricSumCoreOk row "in14_metric" "2"
+      | _ => false
+    checkEq h "IN14 second flush wrote flat metric sum row value 2"
+      secondRowOk true
+    releaseWriter w
+    checkEq h "IN14 first writer resumed after release"
+      (← promiseResolved w.firstFinished 3000) true
+    let chunksFinal ← w.chunks.get
+    let finalRowsOk :=
+      match parsedRows? chunksFinal with
+      | some [r1, r2] =>
+          metricSumCoreOk r1 "in14_metric" "2" &&
+            metricSumCoreOk r2 "in14_metric" "1"
+      | _ => false
+    checkEq h "IN14 rows order values 2 then 1" finalRowsOk true
+    checkEq h "IN14 calls still two after release" (← w.calls.get) 2
+    checkEq h "IN14 failures unchanged after release" (← failures.get) [expected]
+    checkEq h "IN14 shutdown bounded" ((← runBounded bundle.shutdown 3000) == some ()) true
+    checkEq h "IN14 failures unchanged after shutdown" (← failures.get) [expected]
+  finally
+    releaseWriter w
+    let _ ← runBounded bundle.shutdown 3000
+  let w0 ← mkBlockingWriter
+  let failures0 ← IO.mkRef ([] : List ExportFailure)
+  let warns0 ← IO.mkRef ([] : List String)
+  let out0 ← IO.mkRef ([] : List String)
+  let manual0 ← Otel.Testing.ManualClock.new 1700000000000000000 0
+  let env0 : List (String × String) :=
+    [ ("OTEL_TRACES_EXPORTER", "none")
+    , ("OTEL_LOGS_EXPORTER", "none")
+    , ("OTEL_METRICS_EXPORTER", "console")
+    , ("OTEL_CONSOLE_FORMAT", "flat")
+    , ("OTEL_BSP_SCHEDULE_DELAY", "0")
+    , ("OTEL_METRIC_EXPORT_INTERVAL", "0")
+    , ("OTEL_METRIC_EXPORT_TIMEOUT", "0") ]
+  let parsed0 := Config.parse env0
+  let opts0 := mkTimeoutOpts manual0.clock w0.write
+    (fun chunk => out0.modify (· ++ [chunk])) failures0 warns0
+  checkEq h "IN14 zero parsed metric export timeout"
+    parsed0.config.metricExportTimeoutMs 0
+  let bundle0 ← Otel.Install.installFromParseResult parsed0 opts0
+  try
+    let counter ← bundle0.meter.counter "in14_zero" {}
+    counter.addInt 3
+    let flushTask0 ← IO.asTask bundle0.flush
+    checkEq h "IN14 zero blocked writer started"
+      (← promiseResolved w0.started 3000) true
+    manual0.advanceMonoNanos 100_000_000
+    checkEq h "IN14 zero flush stays pending past would-be deadline"
+      (← awaitTask flushTask0 150).isNone true
+    checkEq h "IN14 zero failures empty while pending"
+      (← failures0.get) ([] : List ExportFailure)
+    checkEq h "IN14 zero calls one while pending" (← w0.calls.get) 1
+    checkEq h "IN14 zero chunks empty while pending" (← w0.chunks.get) ([] : List String)
+    releaseWriter w0
+    checkEq h "IN14 zero flush completes after release"
+      (taskOk (← awaitTask flushTask0 3000)) true
+    checkEq h "IN14 zero failures empty after release"
+      (← failures0.get) ([] : List ExportFailure)
+    let chunksZero ← w0.chunks.get
+    let zeroRowOk :=
+      match parsedRows? chunksZero with
+      | some [row] => metricSumCoreOk row "in14_zero" "3"
+      | _ => false
+    checkEq h "IN14 zero wrote one flat metric sum row value 3" zeroRowOk true
+    checkEq h "IN14 zero shutdown bounded"
+      ((← runBounded bundle0.shutdown 3000) == some ()) true
+    checkEq h "IN14 zero failures empty after shutdown"
+      (← failures0.get) ([] : List ExportFailure)
+  finally
+    releaseWriter w0
+    let _ ← runBounded bundle0.shutdown 3000
+
+def checkInTimeoutMetricCollect (h : Harness) : IO Unit := do
+  let baseUnix := 1700000000000000000
+  let freshUnix := 2222222222
+  let staleUnix := 1111111111
+  let bc ← mkBlockingCollectClock baseUnix freshUnix staleUnix
+  let failures ← IO.mkRef ([] : List ExportFailure)
+  let warns ← IO.mkRef ([] : List String)
+  let out ← IO.mkRef ([] : List String)
+  let env : List (String × String) :=
+    [ ("OTEL_TRACES_EXPORTER", "none")
+    , ("OTEL_LOGS_EXPORTER", "none")
+    , ("OTEL_METRICS_EXPORTER", "console")
+    , ("OTEL_CONSOLE_FORMAT", "flat")
+    , ("OTEL_BSP_SCHEDULE_DELAY", "0")
+    , ("OTEL_METRIC_EXPORT_INTERVAL", "0")
+    , ("OTEL_METRIC_EXPORT_TIMEOUT", "25") ]
+  let parsed := Config.parse env
+  let opts := mkTimeoutOpts bc.clock
+    (fun chunk => out.modify (· ++ [chunk]))
+    (fun chunk => out.modify (· ++ [chunk])) failures warns
+  checkEq h "IN16 parse warnings empty" parsed.warnings ([] : List Warning)
+  checkEq h "IN16 parsed metric export timeout" parsed.config.metricExportTimeoutMs 25
+  let bundle ← Otel.Install.installFromParseResult parsed opts
+  try
+    let expected := timeoutCollectFailure
+    checkEq h "IN16 warnings noExporter traces logs" bundle.warnings
+      [InstallWarning.noExporter [Signal.traces, Signal.logs]]
+    checkEq h "IN16 active signals metrics only" bundle.activeSignals [Signal.metrics]
+    let counter ← bundle.meter.counter "in16_collect" {}
+    counter.addInt 1
+    let flushTask ← IO.asTask bundle.flush
+    checkEq h "IN16 first blocked collect started"
+      (← promiseResolved bc.firstStarted 3000) true
+    checkEq h "IN16 flush pending before clock advance"
+      (← IO.hasFinished flushTask) false
+    checkEq h "IN16 failures empty before timeout"
+      (← failures.get) ([] : List ExportFailure)
+    checkEq h "IN16 chunks empty before timeout" (← out.get) ([] : List String)
+    bc.manual.advanceMonoNanos 25_000_000
+    let _ ← awaitExact flushTask
+    checkEq h "IN16 timeout reported exact collect failure" (← failures.get) [expected]
+    checkEq h "IN16 chunks empty after first timeout" (← out.get) ([] : List String)
+    let flushTask2 ← IO.asTask bundle.flush
+    checkEq h "IN16 second blocked collect started"
+      (← promiseResolved bc.secondStarted 3000) true
+    checkEq h "IN16 second flush pending before clock advance"
+      (← IO.hasFinished flushTask2) false
+    checkEq h "IN16 failures still one after second collect starts"
+      (← failures.get) [expected]
+    checkEq h "IN16 chunks still empty after second collect starts"
+      (← out.get) ([] : List String)
+    bc.manual.advanceMonoNanos 25_000_000
+    let _ ← awaitExact flushTask2
+    checkEq h "IN16 second timed-out collect failure reported"
+      (← failures.get) [expected, expected]
+    checkEq h "IN16 chunks empty after second timeout" (← out.get) ([] : List String)
+    counter.addInt 2
+    releaseCollectClock bc
+    checkEq h "IN16 fresh flush bounded after release"
+      ((← runBounded bundle.flush 3000) == some ()) true
+    checkEq h "IN16 failures unchanged after fresh flush"
+      (← failures.get) [expected, expected]
+    let chunksFresh ← out.get
+    checkEq h "IN16 exported rows parse as JSON" (parsedRows? chunksFresh).isSome true
+    let rowsFresh := (parsedRows? chunksFresh).getD ([] : List Lean.Json)
+    let allowedTimes := [toString staleUnix, toString freshUnix]
+    checkEq h "IN16 every exported row has exact cumulative relation"
+      (rowsFresh.all (fun row =>
+        metricSumRowOk row "in16_collect" "3" baseUnix allowedTimes)) true
+    checkEq h "IN16 at least one metric row exported" (!rowsFresh.isEmpty) true
+    checkEq h "IN16 fresh-timestamp metric row exported"
+      (rowsFresh.any (fun row =>
+        metricSumRowOk row "in16_collect" "3" baseUnix [toString freshUnix] &&
+          fieldStr? row "time_unix_nano" == some (toString freshUnix) &&
+          fieldStr? row "timestamp_unix_nano" == some (toString freshUnix))) true
+    checkEq h "IN16 shutdown bounded after recovery"
+      ((← runBounded bundle.shutdown 3000) == some ()) true
+    checkEq h "IN16 failures unchanged after shutdown"
+      (← failures.get) [expected, expected]
+    let chunksShutdown ← out.get
+    checkEq h "IN16 shutdown rows parse as JSON"
+      (parsedRows? chunksShutdown).isSome true
+    let rowsShutdown := (parsedRows? chunksShutdown).getD ([] : List Lean.Json)
+    checkEq h "IN16 shutdown every row has exact cumulative relation"
+      (rowsShutdown.all (fun row =>
+        metricSumRowOk row "in16_collect" "3" baseUnix allowedTimes)) true
+    checkEq h "IN16 shutdown fresh-timestamp row exported with value 3"
+      (rowsShutdown.any (fun row =>
+        metricSumRowOk row "in16_collect" "3" baseUnix [toString freshUnix] &&
+          fieldStr? row "time_unix_nano" == some (toString freshUnix) &&
+          fieldStr? row "timestamp_unix_nano" == some (toString freshUnix))) true
+    checkEq h "IN16 repeated shutdown bounded"
+      ((← runBounded bundle.shutdown 3000) == some ()) true
+    checkEq h "IN16 failures still two after repeated shutdown"
+      (← failures.get) [expected, expected]
+  finally
+    releaseCollectClock bc
+    let _ ← runBounded bundle.shutdown 3000
+  let bc2 ← mkBlockingCollectClock baseUnix freshUnix staleUnix
+  let failures2 ← IO.mkRef ([] : List ExportFailure)
+  let warns2 ← IO.mkRef ([] : List String)
+  let out2 ← IO.mkRef ([] : List String)
+  let parsed2 := Config.parse env
+  let opts2 := mkTimeoutOpts bc2.clock
+    (fun chunk => out2.modify (· ++ [chunk]))
+    (fun chunk => out2.modify (· ++ [chunk])) failures2 warns2
+  checkEq h "IN16B parse warnings empty" parsed2.warnings ([] : List Warning)
+  checkEq h "IN16B parsed metric export timeout" parsed2.config.metricExportTimeoutMs 25
+  let bundle2 ← Otel.Install.installFromParseResult parsed2 opts2
+  try
+    let expected := timeoutCollectFailure
+    checkEq h "IN16B warnings noExporter traces logs" bundle2.warnings
+      [InstallWarning.noExporter [Signal.traces, Signal.logs]]
+    checkEq h "IN16B active signals metrics only" bundle2.activeSignals [Signal.metrics]
+    let counter2 ← bundle2.meter.counter "in16_shutdown_collect" {}
+    counter2.addInt 1
+    let shutdownTask ← IO.asTask bundle2.shutdown
+    checkEq h "IN16B shutdown final collect started"
+      (← promiseResolved bc2.firstStarted 3000) true
+    checkEq h "IN16B shutdown task pending before clock advance"
+      (← IO.hasFinished shutdownTask) false
+    checkEq h "IN16B failures empty before timeout"
+      (← failures2.get) ([] : List ExportFailure)
+    checkEq h "IN16B chunks empty before timeout" (← out2.get) ([] : List String)
+    bc2.manual.advanceMonoNanos 25_000_000
+    let _ ← awaitExact shutdownTask
+    checkEq h "IN16B blocked-clock shutdown timeout failure reported"
+      (← failures2.get) [expected]
+    checkEq h "IN16B timed-out shutdown enqueued nothing"
+      (← out2.get) ([] : List String)
+    checkEq h "IN16B repeated shutdown bounded"
+      ((← runBounded bundle2.shutdown 3000) == some ()) true
+    checkEq h "IN16B failures unchanged after repeated shutdown"
+      (← failures2.get) [expected]
+  finally
+    releaseCollectClock bc2
+    let _ ← runBounded bundle2.shutdown 3000
+  let bc0 ← mkBlockingCollectClock baseUnix freshUnix staleUnix
+  let failures0 ← IO.mkRef ([] : List ExportFailure)
+  let warns0 ← IO.mkRef ([] : List String)
+  let out0 ← IO.mkRef ([] : List String)
+  let env0 : List (String × String) :=
+    [ ("OTEL_TRACES_EXPORTER", "none")
+    , ("OTEL_LOGS_EXPORTER", "none")
+    , ("OTEL_METRICS_EXPORTER", "console")
+    , ("OTEL_CONSOLE_FORMAT", "flat")
+    , ("OTEL_BSP_SCHEDULE_DELAY", "0")
+    , ("OTEL_METRIC_EXPORT_INTERVAL", "0")
+    , ("OTEL_METRIC_EXPORT_TIMEOUT", "0") ]
+  let parsed0 := Config.parse env0
+  let opts0 := mkTimeoutOpts bc0.clock
+    (fun chunk => out0.modify (· ++ [chunk]))
+    (fun chunk => out0.modify (· ++ [chunk])) failures0 warns0
+  checkEq h "IN16Z parsed metric export timeout"
+    parsed0.config.metricExportTimeoutMs 0
+  let bundle0 ← Otel.Install.installFromParseResult parsed0 opts0
+  try
+    let counter ← bundle0.meter.counter "in16_zero" {}
+    counter.addInt 4
+    let flushTask0 ← IO.asTask bundle0.flush
+    checkEq h "IN16Z blocked collect started"
+      (← promiseResolved bc0.firstStarted 3000) true
+    bc0.manual.advanceMonoNanos 100_000_000
+    checkEq h "IN16Z flush stays pending past would-be deadline"
+      (← awaitTask flushTask0 150).isNone true
+    checkEq h "IN16Z failures empty while pending"
+      (← failures0.get) ([] : List ExportFailure)
+    checkEq h "IN16Z chunks empty while pending" (← out0.get) ([] : List String)
+    releaseCollectClock bc0
+    checkEq h "IN16Z flush completes after release"
+      (taskOk (← awaitTask flushTask0 3000)) true
+    checkEq h "IN16Z failures empty after release"
+      (← failures0.get) ([] : List ExportFailure)
+    let chunksZero ← out0.get
+    let zeroRowOk :=
+      match parsedRows? chunksZero with
+      | some [row] =>
+          metricSumRowOk row "in16_zero" "4" baseUnix [toString staleUnix] &&
+            fieldStr? row "time_unix_nano" == some (toString staleUnix) &&
+            fieldStr? row "timestamp_unix_nano" == some (toString staleUnix)
+      | _ => false
+    checkEq h "IN16Z wrote one stale-timestamp row" zeroRowOk true
+    checkEq h "IN16Z shutdown bounded"
+      ((← runBounded bundle0.shutdown 3000) == some ()) true
+    checkEq h "IN16Z failures empty after shutdown"
+      (← failures0.get) ([] : List ExportFailure)
+    let chunksAfterShutdown ← out0.get
+    checkEq h "IN16Z total rows after shutdown" chunksAfterShutdown.length 2
+    let freshZeroOk :=
+      match parsedRows? chunksAfterShutdown with
+      | some rows =>
+          rows.any (fun row =>
+            metricSumRowOk row "in16_zero" "4" baseUnix [toString freshUnix] &&
+              fieldStr? row "time_unix_nano" == some (toString freshUnix))
+      | none => false
+    checkEq h "IN16Z shutdown row carries fresh timestamp" freshZeroOk true
+  finally
+    releaseCollectClock bc0
+    let _ ← runBounded bundle0.shutdown 3000
+
 def checkInstall (h : Harness) : IO Unit := do
   checkIn2 h
   checkIn3 h
@@ -1049,5 +2148,10 @@ def checkInstall (h : Harness) : IO Unit := do
   checkInDefaultNoBackend h
   checkLsi2 h
   checkLsi4 h
+  checkInTimeoutTrace h
+  checkInTimeoutLogQueue h
+  checkInTimeoutLogSink h
+  checkInTimeoutMetricQueue h
+  checkInTimeoutMetricCollect h
 
 end OtelTest
