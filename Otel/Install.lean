@@ -240,21 +240,22 @@ private def sinkFailureReporter (options : Options) : SinkFailureReporter :=
             details := failure.error.details
             status := failure.error.status } }
 
-private def adaptLogWriter (exporter : LogExporter) :
+private def exportSinkError (error : ExportError) : SinkError :=
+  { operation := error.operation
+    message := error.message
+    details := error.details
+    status := error.status }
+
+private def adaptLogWriter (config : Config) (options : Options) (exporter : LogExporter) :
     List LogRecord → IO (Except SinkError Unit) := fun batch => do
-  let result : Except ExportError Unit ←
-    try
-      exporter.export batch
-    catch e =>
-      pure (Except.error (ExportError.ofException "export" e))
+  let result ← Export.withDeadline config.batch.exportTimeoutMs options.clock "export"
+    s!"export timed out after {config.batch.exportTimeoutMs} ms" (exporter.export batch)
   match result with
-  | Except.ok () => pure (Except.ok ())
-  | Except.error error =>
-      pure (Except.error
-        { operation := error.operation
-          message := error.message
-          details := error.details
-          status := error.status })
+  | Except.ok inner =>
+      match inner with
+      | Except.ok () => pure (Except.ok ())
+      | Except.error error => pure (Except.error (exportSinkError error))
+  | Except.error error => pure (Except.error (exportSinkError error))
 
 private def batchDeliveryFor (config : Config) : SinkDelivery :=
   .async (capacity := config.batch.maxQueueSize)
@@ -297,7 +298,7 @@ private def buildEnvLogSinks (config : Config) (options : Options) (registry : B
     usedNames := nextUsed
     let sink ← LogSink.create name (minSeverityNumber := 0) (enabled := true)
       (delivery := batchDeliveryFor config)
-      (write := adaptLogWriter exporter)
+      (write := adaptLogWriter config options exporter)
       (reporter := sinkFailureReporter options)
       (clock := options.clock)
     sinks := sinks ++ [sink]
@@ -407,10 +408,11 @@ private def combineExporters {α : Type} (exporters : List (Exporter α)) : Expo
         | none => Except.ok ()
         | some err => Except.error err) }
 
-private def queueConfigFor (config : Config) : ExportQueueConfig :=
+private def queueConfigFor (config : Config) (timeoutMillis : Nat) : ExportQueueConfig :=
   { capacity := config.batch.maxQueueSize
     batchSize := config.batch.maxExportBatchSize
-    batchDelayMillis := config.batch.scheduleDelayMs }
+    batchDelayMillis := config.batch.scheduleDelayMs
+    exportTimeoutMillis := timeoutMillis }
 
 private def installCore (config : Config) (resource : Resource)
     (parseWarnings : List Otel.Warning) (options : Options) : IO Telemetry := do
@@ -441,7 +443,8 @@ private def installCore (config : Config) (resource : Resource)
         inertSignals := inertSignals ++ [Signal.traces]
       else
         let queue ← ExportQueue.create Signal.traces (combineExporters built)
-          (queueConfigFor config) options.errorReporter options.clock
+          (queueConfigFor config config.batch.exportTimeoutMs) options.errorReporter
+          options.clock
         tracesQueue := some queue
         activeSignals := activeSignals ++ [Signal.traces]
 
@@ -460,7 +463,8 @@ private def installCore (config : Config) (resource : Resource)
           inertSignals := inertSignals ++ [Signal.logs]
         else
           let queue ← ExportQueue.create Signal.logs (combineExporters built)
-            (queueConfigFor config) options.errorReporter options.clock
+            (queueConfigFor config config.batch.exportTimeoutMs) options.errorReporter
+            options.clock
           logsQueue := some queue
           activeSignals := activeSignals ++ [Signal.logs]
     else
@@ -499,7 +503,8 @@ private def installCore (config : Config) (resource : Resource)
         inertSignals := inertSignals ++ [Signal.metrics]
       else
         let queue ← ExportQueue.create Signal.metrics (combineExporters built)
-          (queueConfigFor config) options.errorReporter options.clock
+          (queueConfigFor config config.metricExportTimeoutMs) options.errorReporter
+          options.clock
         metricsQueue := some queue
         activeSignals := activeSignals ++ [Signal.metrics]
 
@@ -538,7 +543,9 @@ private def installCore (config : Config) (resource : Resource)
             clock := options.clock
             temporality := .cumulative
             exportIntervalMs := config.metricExportIntervalMs
-            queue := some queue }
+            queue := some queue
+            exportTimeoutMs := config.metricExportTimeoutMs
+            errorReporter := options.errorReporter }
     | none => pure (MeterProvider.inert scope resource)
 
   let tracer : Tracer := tracerProvider.tracer

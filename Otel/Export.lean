@@ -13,6 +13,11 @@ Each queue holds at most `capacity` pending records. Enqueueing never waits on a
 export or on the exporter: when the pending queue is full, the newest record is dropped and
 `overflowDrops` is incremented; once shutdown begins, new records are rejected and
 `shutdownDrops` is incremented.
+
+A nonzero `ExportQueueConfig.exportTimeoutMillis` bounds each exporter attempt; a timed-out
+attempt is abandoned, reported as a structured `ExportError` with `details = "timeout"`, and
+settled as a failed batch so the queue stays usable and flush/shutdown do not hang. A zero
+timeout disables the deadline.
 -/
 
 public section
@@ -87,6 +92,8 @@ structure ExportQueueConfig where
   capacity : Nat := 2048
   batchSize : Nat := 512
   batchDelayMillis : Nat := 5000
+  /-- Maximum duration in milliseconds for one exporter attempt; `0` disables the deadline. -/
+  exportTimeoutMillis : Nat := 0
   deriving Repr, BEq, Inhabited
 
 private structure QueueState (α : Type) where
@@ -166,8 +173,53 @@ private def reportFailure (reporter : ErrorReporter) (failure : ExportFailure) :
   catch _ =>
     pure ()
 
+namespace Export
+
+/-- Run an attempt bounded by a monotonic-clock deadline.
+
+`timeoutMillis = 0` runs `act` directly on the calling thread and disables the deadline. A
+positive timeout runs `act` on a dedicated task, polls `IO.hasFinished` and `clock.monoNanos`
+at 1 ms cadence, and abandons the task with a structured timeout `ExportError` once the
+deadline passes. Exceptions raised by `act` become `ExportError.ofException operation`; when
+the task finishes with its own `ExportError`, that error is returned unchanged. -/
+def withDeadline {α : Type} (timeoutMillis : Nat) (clock : Clock)
+    (operation : String) (timeoutMessage : String) (act : IO α) :
+    IO (Except ExportError α) := do
+  if timeoutMillis == 0 then
+    try
+      pure (Except.ok (← act))
+    catch e =>
+      pure (Except.error (ExportError.ofException operation e))
+  else
+    let start ← clock.monoNanos
+    let deadline := start + timeoutMillis * 1_000_000
+    let task : Task (Except IO.Error α) ← IO.asTask act Task.Priority.dedicated
+    let mut outcome : Option (Except IO.Error α) := none
+    let mut timedOut := false
+    while !timedOut && outcome.isNone do
+      if ← IO.hasFinished task then
+        outcome := some task.get
+      else
+        let now ← clock.monoNanos
+        if now >= deadline then
+          timedOut := true
+        else
+          IO.sleep 1
+    match outcome with
+    | some (Except.ok value) => pure (Except.ok value)
+    | some (Except.error err) => pure (Except.error (ExportError.ofException operation err))
+    | none =>
+        pure (Except.error
+          { operation := operation
+            message := timeoutMessage
+            details := "timeout"
+            status := none })
+
+end Export
+
 private partial def workerLoop {α : Type} (signal : Signal) (exporter : Exporter α)
-    (batchSize : Nat) (batchDelayMillis : Nat) (reporter : ErrorReporter) (clock : Clock)
+    (batchSize : Nat) (batchDelayMillis : Nat) (exportTimeoutMillis : Nat)
+    (reporter : ErrorReporter) (clock : Clock)
     (state : Std.Mutex (QueueState α)) (cond : Std.Condvar) : IO Unit := do
   let delayNanos := batchDelayMillis * 1_000_000
   let mut finished := false
@@ -241,13 +293,15 @@ private partial def workerLoop {α : Type} (signal : Signal) (exporter : Exporte
         finished := true
         cond.notifyAll
     | .export batch =>
-        let result : Except ExportError Unit ← try
-            exporter.export batch
-          catch e =>
-            pure (Except.error (ExportError.ofException "export" e))
+        let timeoutMessage := s!"export timed out after {exportTimeoutMillis} ms"
+        let attempt : IO (Except ExportError Unit) := exporter.export batch
+        let result ← Export.withDeadline exportTimeoutMillis clock "export" timeoutMessage attempt
         match result with
-        | .ok () =>
+        | .ok (.ok ()) =>
             settleBatch state cond batch.length true
+        | .ok (.error err) =>
+            reportFailure reporter { signal := signal, error := err }
+            settleBatch state cond batch.length false
         | .error err =>
             reportFailure reporter { signal := signal, error := err }
             settleBatch state cond batch.length false
@@ -261,7 +315,8 @@ def ExportQueue.create {α : Type} (signal : Signal) (exporter : Exporter α)
   let state ← Std.Mutex.new ({} : QueueState α)
   let cond ← Std.Condvar.new
   let _ ← IO.asTask
-    (workerLoop signal exporter batchSize config.batchDelayMillis reporter clock state cond)
+    (workerLoop signal exporter batchSize config.batchDelayMillis config.exportTimeoutMillis
+      reporter clock state cond)
     Task.Priority.dedicated
   pure {
     enqueue := fun record => do

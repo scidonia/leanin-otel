@@ -4,6 +4,7 @@ public import Otel.Metrics
 public import Otel.Value
 public import Otel.Data
 public import Otel.Clock
+public import Otel.Export
 import Std.Sync
 
 /-!
@@ -13,6 +14,12 @@ Instruments group measurements by attributes independent of attribute order. Cou
 up-down counters aggregate sums, gauges retain the last value observed since the previous
 collection, and every collection offers the resulting `MetricData` to the provider's export
 queue without blocking the recorder.
+
+A nonzero `MeterProviderConfig.exportTimeoutMs` bounds each metric collection attempt over the
+provider clock: a timed-out attempt releases its collection claim, reports a structured
+`ExportFailure` for signal `metrics` with operation `collect` and `details = "timeout"` through
+the configured `errorReporter`, and leaves flush, shutdown and the periodic collector able to
+proceed. A zero timeout disables the deadline.
 -/
 
 public section
@@ -27,6 +34,11 @@ structure MeterProviderConfig where
   temporality : AggregationTemporality := .cumulative
   exportIntervalMs : Nat := 60000
   queue : Option (ExportQueue MetricData) := none
+  /-- Maximum duration in milliseconds for one metric collection attempt; `0` disables the
+  deadline. -/
+  exportTimeoutMs : Nat := 0
+  /-- Receives structured metric collection failures. -/
+  errorReporter : ErrorReporter := defaultErrorReporter
 
 /-- Metrics provider bound to scope, resource, clock, temporality and export queue. -/
 structure MeterProvider where
@@ -148,6 +160,19 @@ private structure ProviderState where
   startUnixNano : Nat := 0
   stopped : Bool := false
   workerTask : Option (Task (Except IO.Error Unit)) := none
+  collecting : Option Nat := none
+  nextClaimId : Nat := 1
+
+private def releaseClaim (state : Std.Mutex ProviderState) (cond : Std.Condvar)
+    (claimId : Nat) : IO Unit := do
+  state.atomically do
+    let st ← get
+    let st :=
+      match st.collecting with
+      | some current => if current == claimId then { st with collecting := none } else st
+      | none => st
+    set st
+  cond.notifyAll
 
 private def registerCollector (providerState : Std.Mutex ProviderState)
     (collector : IO (Option MetricData)) : IO Unit := do
@@ -358,18 +383,39 @@ def create (config : MeterProviderConfig := {}) : IO MeterProvider := do
       let startUnixNano ← config.clock.nowUnixNanos
       let state ← Std.Mutex.new
         ({ collectors := [], startUnixNano := startUnixNano, stopped := false } : ProviderState)
-      let collectMutex ← Std.Mutex.new (() : Unit)
+      let cond ← Std.Condvar.new
       let meter := meterWithQueue state config.scope config.resource config.clock
         config.temporality startUnixNano
       let collect : IO Unit := do
-        collectMutex.atomically do
-          let collectors ← state.atomically do pure (← get).collectors
-          for collector in collectors do
-            match (← collector) with
-            | some data => do
-                let _ ← queue.enqueue data
-                pure ()
-            | none => pure ()
+        let claimId ← state.atomically do
+          let mut st ← get
+          while st.collecting.isSome do
+            cond.wait state.mutex
+            st ← get
+          let id := st.nextClaimId
+          set { st with collecting := some id, nextClaimId := id + 1 }
+          pure id
+        let collectors ← state.atomically do pure (← get).collectors
+        let attempt : IO Unit := do
+          try
+            for collector in collectors do
+              match (← collector) with
+              | some data => do
+                  let _ ← queue.enqueue data
+                  pure ()
+              | none => pure ()
+          finally
+            releaseClaim state cond claimId
+        let result ← Export.withDeadline config.exportTimeoutMs config.clock "collect"
+          s!"metric collection timed out after {config.exportTimeoutMs} ms" attempt
+        match result with
+        | Except.ok () => pure ()
+        | Except.error err => do
+            try
+              config.errorReporter { signal := .metrics, error := err }
+            catch _ =>
+              pure ()
+        releaseClaim state cond claimId
       let flush : IO Unit := do
         collect
         queue.flush

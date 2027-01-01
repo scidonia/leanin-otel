@@ -9,6 +9,12 @@ import Otel.Export.File
 /-!
 Logger providers binding log handles to a resource, clock and optional export queue, plus the
 built-in stdout, stderr, rotating file and backend-provided OTLP log sink constructors.
+
+Async sinks built by `Log.stdoutSink`, `Log.stderrSink`, `Log.fileSink` and
+`Log.otlpSinkWithExporter` bound each exporter batch attempt by
+`Config.batch.exportTimeoutMs` over the supplied clock; a timeout is converted to a structured
+`SinkError` for the sink failure reporter. A zero timeout disables the deadline, and direct
+delivery remains synchronous on the caller's thread.
 -/
 
 namespace Otel
@@ -66,22 +72,39 @@ private def consoleFormatName : ConsoleFormat → String
   | .otlp => "otlp"
   | .flat => "flat"
 
+private def runLogExporter (exporter : LogExporter) (batch : List LogRecord) :
+    IO (Except ExportError Unit) := do
+  try
+    exporter.export batch
+  catch e =>
+    pure (Except.error (ExportError.ofException "export" e))
+
 private def adaptLogExporter (exporter : LogExporter) :
     List LogRecord → IO (Except SinkError Unit) := fun batch => do
-  let result : Except ExportError Unit ←
-    try
-      exporter.export batch
-    catch e =>
-      pure (Except.error (ExportError.ofException "export" e))
-  match result with
+  match ← runLogExporter exporter batch with
   | Except.ok () => pure (Except.ok ())
   | Except.error error => pure (Except.error (sinkErrorOfExport error))
 
+private def adaptLogExporterBounded (exporter : LogExporter) (timeoutMillis : Nat)
+    (clock : Clock) : List LogRecord → IO (Except SinkError Unit) := fun batch => do
+  let result ← Export.withDeadline timeoutMillis clock "export"
+    s!"export timed out after {timeoutMillis} ms" (runLogExporter exporter batch)
+  match result with
+  | Except.ok inner =>
+      match inner with
+      | Except.ok () => pure (Except.ok ())
+      | Except.error error => pure (Except.error (sinkErrorOfExport error))
+  | Except.error error => pure (Except.error (sinkErrorOfExport error))
+
 private def buildExporterSink (exporter : LogExporter) (name : String)
-    (minSeverityNumber : Nat) (delivery : SinkDelivery)
+    (minSeverityNumber : Nat) (delivery : SinkDelivery) (timeoutMillis : Nat)
     (reporter : SinkFailureReporter) (clock : Clock) : IO LogSink :=
+  let write :=
+    match delivery with
+    | .async _ _ _ => adaptLogExporterBounded exporter timeoutMillis clock
+    | .direct => adaptLogExporter exporter
   LogSink.create name (minSeverityNumber := minSeverityNumber) (enabled := true)
-    (delivery := delivery) (write := adaptLogExporter exporter)
+    (delivery := delivery) (write := write)
     (reporter := reporter) (clock := clock)
 
 /-- Build a log sink writing console-formatted records to standard output.
@@ -98,7 +121,8 @@ def stdoutSink (config : Config := {}) (minSeverityNumber : Nat := 0) (enabled :
     pure (.ok (LogSink.disabled "stdout" minSeverityNumber))
   else
     let exporter := Otel.Export.Console.logsExporter config write
-    let sink ← buildExporterSink exporter "stdout" minSeverityNumber delivery reporter clock
+    let sink ← buildExporterSink exporter "stdout" minSeverityNumber delivery
+      config.batch.exportTimeoutMs reporter clock
     pure (.ok sink)
 
 /-- Build a log sink writing console-formatted records to standard error.
@@ -113,7 +137,8 @@ def stderrSink (config : Config := {}) (minSeverityNumber : Nat := 0) (enabled :
     pure (.ok (LogSink.disabled "stderr" minSeverityNumber))
   else
     let exporter := Otel.Export.Console.logsExporter config write
-    let sink ← buildExporterSink exporter "stderr" minSeverityNumber delivery reporter clock
+    let sink ← buildExporterSink exporter "stderr" minSeverityNumber delivery
+      config.batch.exportTimeoutMs reporter clock
     pure (.ok sink)
 
 /-- Build a log sink writing rotating flat JSONL records through `Otel.Export.File.logsExporter`.
@@ -137,7 +162,8 @@ def fileSink (config : Config := {}) (minSeverityNumber : Nat := 0) (enabled : B
     match Otel.Export.File.logsExporter config with
     | Except.error error => pure (.error error)
     | Except.ok exporter =>
-        let sink ← buildExporterSink exporter "file" minSeverityNumber delivery reporter clock
+        let sink ← buildExporterSink exporter "file" minSeverityNumber delivery
+          config.batch.exportTimeoutMs reporter clock
         pure (.ok sink)
 
 /-- Build a log sink from a backend-provided OTLP log exporter factory.
@@ -163,7 +189,8 @@ def otlpSinkWithExporter (config : Config := {}) (minSeverityNumber : Nat := 0)
     match ← makeExporter effective with
     | Except.error error => pure (.error error)
     | Except.ok exporter =>
-        let sink ← buildExporterSink exporter "otlp" minSeverityNumber delivery reporter clock
+        let sink ← buildExporterSink exporter "otlp" minSeverityNumber delivery
+          config.batch.exportTimeoutMs reporter clock
         pure (.ok sink)
 
 end Log

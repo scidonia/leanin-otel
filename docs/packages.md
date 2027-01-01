@@ -207,6 +207,17 @@ The 50 recognized variables, grouped:
 
 The group counts sum to 50: 3 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 3 + 6 + 2 + 4.
 
+The batch and metric export timeouts are enforced: `OTEL_BSP_EXPORT_TIMEOUT`
+(`Config.batch.exportTimeoutMs`) bounds each trace/log batch export attempt on signal queues,
+env-selected async log sinks and async sinks built by the built-in `Otel.Log` constructors,
+and `OTEL_METRIC_EXPORT_TIMEOUT` (`Config.metricExportTimeoutMs`) bounds each metric
+collection attempt and metric queue export attempt; `0` disables the deadline. A timeout is
+reported as a structured `ExportFailure`/`SinkFailure` (`details = "timeout"`, operation
+`"export"` or `"collect"`), leaves queue/sink/provider state usable and does not wedge
+`flush` or `shutdown`. Direct sink delivery, caller-supplied `Options.extraLogSinks` and
+direct `LogSink.create` sinks are not bounded by this configuration. These deadlines are
+separate from the per-request OTLP timeouts described below.
+
 ### Protocol selection
 
 | Protocol value | Default | Transport | Notes |

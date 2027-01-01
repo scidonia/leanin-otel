@@ -98,6 +98,8 @@ structure BatchConfig where
   maxQueueSize : Nat := 2048
   maxExportBatchSize : Nat := 512
   scheduleDelayMs : Nat := 5000
+  /-- Maximum duration in milliseconds for one trace/log batch export attempt, from
+  `OTEL_BSP_EXPORT_TIMEOUT`; `0` disables the deadline. -/
   exportTimeoutMs : Nat := 30000
   deriving Repr, BEq, Inhabited
 
@@ -144,6 +146,8 @@ structure Config where
   metrics : SignalConfig := {}
   batch : BatchConfig := {}
   metricExportIntervalMs : Nat := 60000
+  /-- Maximum duration in milliseconds for one metric collection or export attempt, from
+  `OTEL_METRIC_EXPORT_TIMEOUT`; `0` disables the deadline. -/
   metricExportTimeoutMs : Nat := 30000
   sampler : Sampler := .alwaysOn
   console : ConsoleConfig := {}
