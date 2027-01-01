@@ -192,6 +192,33 @@ handles and `Otel.LeanIn`. This route does not provide `Otel.Install`, `Otel.Con
 `Otel.Resource`, `Otel.Otlp`, `Otel.Json`, `Otel.Export`, exporter implementations or
 `Otel.Testing`.
 
+### Non-HTTP messaging adapters
+
+A messaging library or other non-HTTP adapter such as `nats-lean` depends only on
+`leanin-otel-api` and emits directly through `Otel.Tracer`, `Otel.Span` and `Otel.LeanIn`; it
+does not require `Otel.Observer` (the HTTP protocol-adapter handle), the root SDK or exporters.
+The full contract is documented in [packages/api/README.md](packages/api/README.md).
+
+- Derive a fresh `Task.Local` per delivery from transport headers (`localFromHeaders`) or an
+  explicit parent; parent precedence is explicit valid parent, then valid
+  `spanContextOfLocal` in the delivered `Local`, then root. Run the handler under
+  `withSpan`/`inSpan`/`withSpanE`/`inSpanE`, `withSpanPinned`/`inSpanPinned` or
+  `handlerWithSpan`, and never leak one delivery's `Local` into a long-lived consumer loop.
+- W3C propagation uses `extractSpanContext`/`injectSpanContext` and
+  `localFromHeaders`/`headersFromLocal`; an invalid context emits no headers.
+- Record bounded messaging attributes only: `messaging.destination.template` for patterned or
+  variable subjects, `messaging.destination.name` only for low-cardinality configured
+  literals, `messaging.destination.subscription.name`, `messaging.consumer.group.name`, and
+  `messaging.operation.type`/`messaging.operation.name` from the bounded `Otel.Conventions`
+  value constants, with per-message ids on per-message spans and batch counts on batch
+  operations. Never record raw identifiers outside that policy, payloads, credentials or
+  unbounded error text.
+- Leave status unset on success; on failure record `Status.error` with a bounded short
+  message, a bounded exception type and `error.type` via `Conventions.errorType`.
+- `Tracer.inert`/`Span.inert`/`Logger.noop`/`Meter.inert` make the same code a no-op with an
+  invalid non-recording span; `Tracer.dynamicWith` resolves inert while no global telemetry is
+  installed.
+
 ### Console/file-only final applications
 
 A final application that installs telemetry for console, flat-JSON or rotating JSONL file
@@ -1187,7 +1214,7 @@ inherited `leanin-otel-api`, inherited `leanin` and inherited `leanin-core`, and
 package links no OpenSSL libraries. The test executable root is `OtelTest`, which registers
 suites in `test/OtelTest.lean`: `foundation`, `conventions`, `export`, `testing`, `otlp`,
 `config`, `resource`, `log`, `trace`, `metrics`, `console`, `file`, `leanin`, `install`,
-`backend`, `global`, `apiPackage`, `apiSurface`, `dependency` and `observer`.
+`backend`, `global`, `apiPackage`, `apiSurface`, `dependency`, `observer` and `messaging`.
 
 - `test/OtelTest/Foundation.lean` audits the root, test and API manifests (pinned LeanIn,
   inherited `leanin-core`) and production import rules across both packages.
@@ -1208,6 +1235,9 @@ suites in `test/OtelTest.lean`: `foundation`, `conventions`, `export`, `testing`
   attributes, resend count with no redirect/retry metric, parse refusal (`_OTHER`, status 400,
   `http.parse_error`), error/slow logging, enabled/sampled gating, and OBS7 README
   synchronization of the observer lifetime, body-byte and no-TTFT documentation.
+- `test/OtelTest/Messaging.lean` pins the current typed messaging constants and their
+  deprecated aliases, the public API-only delivery recipe with a fake tracer, and the
+  messaging adapter documentation contract.
 - `test/OtelTest/Dependency.lean` checks the API-only consumer fixture under
   `test/api-consumer/`: its `lakefile.toml` declares one `leanin-otel-api` path requirement
   (`../../packages/api`), `warningAsError`, `precompileImports` and `packagesDir`;

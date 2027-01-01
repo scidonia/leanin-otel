@@ -349,10 +349,330 @@ private def checkMess3 (h : Harness) : IO Unit := do
   checkEq h "MSG1 absent headers emit no headers"
     (Otel.LeanIn.headersFromLocal (Otel.LeanIn.localFromHeaders (fun _ => none)))
     ([] : List (String × String))
+private def docReadOrEmpty (path : System.FilePath) : IO String := do
+  if ← System.FilePath.pathExists path then
+    IO.FS.readFile path
+  else
+    pure ""
+
+private def docJoinWords (words : List String) : String :=
+  match words with
+  | [] => ""
+  | first :: rest => rest.foldl (fun acc word => acc ++ " " ++ word) first
+
+private def docNormalize (s : String) : String :=
+  let parts := (s.splitOn " ").flatMap (fun p => p.splitOn "\t")
+  let parts := parts.flatMap (fun p => p.splitOn "\n")
+  let parts := parts.flatMap (fun p => p.splitOn "\r")
+  docJoinWords ((parts.map trimLine).filter (fun w => !w.isEmpty))
+
+private def docHeadingLevel? (line : String) : Option Nat :=
+  let chars := (trimLine line).toList
+  let rec countHash (cs : List Char) (n : Nat) : Nat :=
+    match cs with
+    | '#' :: rest => countHash rest (n + 1)
+    | _ => n
+  let n := countHash chars 0
+  if n == 0 || n > 6 then
+    none
+  else
+    match chars.drop n with
+    | ' ' :: _ => some n
+    | _ => none
+
+private partial def docTakeSection (level : Nat) : List String → List String
+  | [] => []
+  | line :: rest =>
+      match docHeadingLevel? line with
+      | some n => if n <= level then [] else line :: docTakeSection level rest
+      | none => line :: docTakeSection level rest
+
+private def docSection? (content heading : String) : Option String :=
+  let lines := content.splitOn "\n"
+  let rec find : List String → Option String
+    | [] => none
+    | line :: rest =>
+        if trimLine line == heading then
+          match docHeadingLevel? line with
+          | some level =>
+              some (joinLines (line :: docTakeSection level rest))
+          | none => find rest
+        else
+          find rest
+  find lines
+
+private def docHeadings (sec : String) (level : Nat) : List String :=
+  (sec.splitOn "\n").filterMap (fun line =>
+    if docHeadingLevel? line == some level then
+      some (trimLine line)
+    else
+      none)
+
+private def docConsecutive (xs target : List String) : Bool :=
+  match target with
+  | [] => true
+  | _ =>
+      (List.range xs.length).any (fun i =>
+        (xs.drop i).take target.length == target)
+
+private def docH3Order (content topHeading : String) (target : List String) : Bool :=
+  match docSection? content topHeading with
+  | none => false
+  | some sec => docConsecutive (docHeadings sec 3) target
+
+private def docPos? (s needle : String) : Option Nat :=
+  match s.splitOn needle with
+  | first :: _ :: _ => some first.length
+  | _ => none
+
+private def docOrdered3 (s a b c : String) : Bool :=
+  match docPos? s a, docPos? s b, docPos? s c with
+  | some ia, some ib, some ic => ia < ib && ib < ic
+  | _, _, _ => false
+
+private def docNormPhrase (h : Harness) (label normSec phrase : String) : IO Unit :=
+  check h label (normSec.contains (docNormalize phrase))
+    s!"missing phrase: {phrase}"
+
+private def docPhraseList (h : Harness) (labelPrefix normSec : String)
+    (phrases : List String) : IO Unit := do
+  for phrase in phrases do
+    docNormPhrase h s!"{labelPrefix} phrase {phrase}" normSec phrase
+
+private def docRequireSection (h : Harness) (fileLabel heading content : String) :
+    IO String := do
+  let sec? := docSection? content heading
+  let norm := docNormalize (sec?.getD "")
+  check h s!"DOC1 {fileLabel} section {heading} exists and is nonempty"
+    (sec?.isSome && !norm.isEmpty)
+  pure norm
+
+private def checkMess4 (h : Harness) : IO Unit := do
+  let root ← repoRoot
+  let apiPath := root / "packages/api/README.md"
+  let apiContent ← docReadOrEmpty apiPath
+  let readmeContent ← docReadOrEmpty (root / "README.md")
+  let docsContent ← docReadOrEmpty (root / "docs/packages.md")
+
+  check h "DOC1 packages/api/README.md exists"
+    (← System.FilePath.pathExists apiPath)
+  check h "DOC1 positive control README.md read through helper is nonempty"
+    (!readmeContent.isEmpty)
+
+  check h "DOC1 detector control missing heading returns none"
+    ((docSection? readmeContent "### DOC1 missing heading detector control").isNone)
+  let readmeApiOnly? := docSection? readmeContent "### API-only consumers"
+  check h "DOC1 detector control README.md existing base heading extracts nonempty"
+    (readmeApiOnly?.isSome &&
+      !(docNormalize (readmeApiOnly?.getD "")).isEmpty)
+  let docsApiOnly? := docSection? docsContent "### API-only consumer"
+  check h "DOC1 detector control docs existing base heading extracts nonempty"
+    (docsApiOnly?.isSome && !(docNormalize (docsApiOnly?.getD "")).isEmpty)
+  check h "DOC1 detector control docs API-only consumer stops at next level-3 heading"
+    (match docsApiOnly? with
+     | some sec => docHeadings sec 3 == ["### API-only consumer"]
+     | none => false)
+
+  let synthSection := "### Target\nbody\n#### Child\nchild body\n### Next\nnext body"
+  let synthSec? := docSection? synthSection "### Target"
+  check h "DOC1 detector control extractor includes deeper-level subheading and body"
+    (match synthSec? with
+     | some sec => sec.contains "#### Child" && sec.contains "child body"
+     | none => false)
+  check h "DOC1 detector control extractor stops at same-level heading"
+    (match synthSec? with
+     | some sec => !sec.contains "### Next" && !sec.contains "next body"
+     | none => false)
+
+  let synthNorm := docNormalize "alpha\n  beta"
+  check h "DOC1 detector control normalization contains collapsed phrase"
+    (synthNorm.contains (docNormalize "alpha beta"))
+  check h "DOC1 detector control normalization rejects absent phrase"
+    (!(synthNorm.contains (docNormalize "alpha gamma")))
+
+  let orderTarget := ["### API-only consumers", "### Non-HTTP messaging adapters",
+    "### Console/file-only final applications"]
+  let orderTop := "## Installation and consumer wiring"
+  let synthOrderOk := "## Installation and consumer wiring\n### API-only consumers\nx\n### Non-HTTP messaging adapters\ny\n### Console/file-only final applications\nz\n"
+  let synthOrderWrong := "## Installation and consumer wiring\n### Non-HTTP messaging adapters\ny\n### API-only consumers\nx\n### Console/file-only final applications\nz\n"
+  let synthOrderMissing := "## Installation and consumer wiring\n### API-only consumers\nx\n### Console/file-only final applications\nz\n"
+  check h "DOC1 detector control heading order accepts correct order"
+    (docH3Order synthOrderOk orderTop orderTarget)
+  check h "DOC1 detector control heading order rejects wrong order"
+    (!docH3Order synthOrderWrong orderTop orderTarget)
+  check h "DOC1 detector control heading order rejects missing heading"
+    (!docH3Order synthOrderMissing orderTop orderTarget)
+
+  let expectedReadmeLink := "[packages/api/README.md](packages/api/README.md)"
+  let expectedDocsLink := "[packages/api/README.md](../packages/api/README.md)"
+  let synthLinkOk : String := "see [packages/api/README.md](packages/api/README.md)"
+  let synthLinkOther : String := "see [packages/api/README.md](../packages/api/README.md)"
+  check h "DOC1 detector control link exact target passes"
+    (synthLinkOk.contains expectedReadmeLink)
+  check h "DOC1 detector control link other relative target fails"
+    (!(synthLinkOther.contains expectedReadmeLink))
+
+  let _ ← docRequireSection h "packages/api/README.md" "## Package role and dependency" apiContent
+  let apiEmission ← docRequireSection h "packages/api/README.md" "## Emission model" apiContent
+  let apiLocal ← docRequireSection h "packages/api/README.md" "## Per-delivery `Task.Local` and parent handling" apiContent
+  let apiW3c ← docRequireSection h "packages/api/README.md" "## W3C propagation" apiContent
+  let apiSpan ← docRequireSection h "packages/api/README.md" "## Span lifecycle and kind" apiContent
+  let apiConv ← docRequireSection h "packages/api/README.md" "## Conventions and bounded attribute policy" apiContent
+  let apiStatus ← docRequireSection h "packages/api/README.md" "## Status and error mapping" apiContent
+  let apiInert ← docRequireSection h "packages/api/README.md" "## Inert behavior" apiContent
+  let apiDep ← docRequireSection h "packages/api/README.md" "## Deprecated messaging aliases" apiContent
+  let _ ← docRequireSection h "packages/api/README.md" "## Lean example" apiContent
+
+  docPhraseList h "DOC1 packages/api/README.md emission" apiEmission [
+    "Non-HTTP adapters emit through the public emission API directly: `Otel.Tracer.startSpan`, the recording operations on `Otel.Span`, and the ambient-context and propagation helpers in `Otel.LeanIn`.",
+    "does not require `Otel.Observer`",
+    "`Otel.Observer` is the HTTP protocol-adapter handle",
+    "Use `.producer` for outbound publish/send operations, `.consumer` for inbound delivery processing"
+  ]
+
+  docPhraseList h "DOC1 packages/api/README.md per-delivery" apiLocal [
+    "Each delivery carries its own `LeanIn.Task.Local` (or `Pinned.local` on the pinned route).",
+    "Parent resolution has one precedence order",
+    "an explicit, valid `parent : Option SpanContext`",
+    "otherwise a valid context from `Otel.LeanIn.spanContextOfLocal` in the delivered `Local`",
+    "otherwise a root span (no parent)",
+    "Run the delivery handler under `Otel.LeanIn.withSpan`, `inSpan`, `withSpanE`, `inSpanE`",
+    "`withSpanPinned`/`inSpanPinned`",
+    "`Otel.LeanIn.handlerWithSpan`",
+    "must not leak one delivery's context into another"
+  ]
+  check h "DOC1 packages/api/README.md per-delivery parent precedence order"
+    (docOrdered3 apiLocal
+      (docNormalize "an explicit, valid `parent : Option SpanContext`")
+      (docNormalize "otherwise a valid context from `Otel.LeanIn.spanContextOfLocal` in the delivered `Local`")
+      (docNormalize "otherwise a root span (no parent)"))
+
+  docPhraseList h "DOC1 packages/api/README.md w3c" apiW3c [
+    "`Otel.LeanIn` provides header-agnostic W3C `traceparent`/`tracestate` helpers",
+    "looks up the lowercase keys `\"traceparent\"` and optional `\"tracestate\"`",
+    "An invalid context emits no headers; a valid tracestate is emitted only when canonical and non-empty.",
+    "builds a `Local` from the headers on top of `base`, preserving `base`'s `requestId` and `deadline`",
+    "renders the `Local`'s active span context as headers through `injectSpanContext`"
+  ]
+
+  docPhraseList h "DOC1 packages/api/README.md span-lifecycle" apiSpan [
+    "One span represents one delivery or one batch operation",
+    "End the span once with `Span.endSpan`",
+    "Span names must be bounded low-cardinality literals or bounded operation/template names",
+    "Never put raw message identifiers, variable subjects, payloads, credentials or error text in a span name."
+  ]
+
+  docPhraseList h "DOC1 packages/api/README.md conventions" apiConv [
+    "| `messagingSystemName` | `messaging.system.name` |",
+    "| `messagingOperationType` | `messaging.operation.type` |",
+    "| `messagingOperationName` | `messaging.operation.name` |",
+    "| `messagingDestinationName` | `messaging.destination.name` |",
+    "| `messagingDestinationTemplate` | `messaging.destination.template` |",
+    "| `messagingDestinationSubscriptionName` | `messaging.destination.subscription.name` |",
+    "| `messagingConsumerGroupName` | `messaging.consumer.group.name` |",
+    "| `messagingMessageId` | `messaging.message.id` |",
+    "| `messagingMessageBodySize` | `messaging.message.body.size` |",
+    "| `messagingMessageConversationId` | `messaging.message.conversation_id` |",
+    "| `messagingBatchMessageCount` | `messaging.batch.message_count` |",
+    "| `errorType` | `error.type` |",
+    "`messaging.operation.type` is the semantic phase of the operation",
+    "`create`, `send`, `receive`, `process`, `settle`",
+    "use `Conventions.messagingOperationTypeCreate`, `messagingOperationTypeSend`, `messagingOperationTypeReceive`, `messagingOperationTypeProcess`, `messagingOperationTypeSettle`",
+    "`messaging.operation.name` is the bounded system-specific operation name",
+    "`publish`, `ack`, `nack`, `term`, `fetch`, `request`, `reply`",
+    "use `Conventions.messagingOperationNamePublish`, `messagingOperationNameAck`, `messagingOperationNameNack`, `messagingOperationNameTerm`, `messagingOperationNameFetch`, `messagingOperationNameRequest`, `messagingOperationNameReply`",
+    "Do not put arbitrary broker-specific strings in `messaging.operation.name`",
+    "Prefer `messaging.destination.template` for patterned or variable subjects",
+    "Use `messaging.destination.name` only for low-cardinality configured literals (never for variable subjects or per-message destinations).",
+    "Use `messaging.destination.subscription.name` for named subscriptions.",
+    "Use `messaging.consumer.group.name` for queue groups.",
+    "Record `messaging.message.id` and `messaging.message.conversation_id` on per-message spans only, not on batch operations.",
+    "Record `messaging.batch.message_count` on batch operations.",
+    "`messaging.message.body.size` records the message body size in bytes; record the size, not the body.",
+    "Never record raw message identifiers outside that policy, message payloads or bodies, credentials or secrets, or unbounded error text in any attribute."
+  ]
+
+  docPhraseList h "DOC1 packages/api/README.md status-error" apiStatus [
+    "Success leaves the span status unset",
+    "Failure records `Status.error`",
+    "sets `error.type` via `Conventions.errorType` to a bounded value",
+    "records an exception event with `Span.recordException` using a bounded exception type",
+    "No payload, secret, raw identifier or unbounded error text may appear in status messages, exception events, attributes or span names.",
+    "`exception.type`, `exception.message` and `exception.stacktrace`"
+  ]
+
+  docPhraseList h "DOC1 packages/api/README.md inert" apiInert [
+    "Every handle has an inert default with no provider work",
+    "`Otel.Tracer.inert`, `Otel.Span.inert`, `Otel.Logger.noop` and `Otel.Meter.inert`",
+    "An inert start returns a non-recording span with an invalid context (`context.isValid = false`, `isRecording = false`)",
+    "with an inert tracer they run the body unchanged",
+    "Passing `Tracer.inert` when no provider is installed lets the same adapter code run the full delivery path with no telemetry overhead."
+  ]
+
+  docPhraseList h "DOC1 packages/api/README.md deprecation" apiDep [
+    "`Otel.Conventions.messagingSystem` (`\"messaging.system\"`) and `Otel.Conventions.messagingOperation` (`\"messaging.operation\"`) are deprecated aliases kept for compatibility and existing tests.",
+    "Do not use them for new emission: use `messagingSystemName` (`messaging.system.name`) instead of `messaging.system`, and use the split `messagingOperationType` (`messaging.operation.type`) and `messagingOperationName` (`messaging.operation.name`) instead of `messaging.operation`.",
+    "The existing `errorType` (`\"error.type\"`) constant is current and remains the error-mapping key."
+  ]
+
+  let pointerCommonPhrases : List String := [
+    "Derive a fresh `Task.Local` per delivery from transport headers (`localFromHeaders`) or an explicit parent",
+    "parent precedence is explicit valid parent, then valid `spanContextOfLocal` in the delivered `Local`, then root",
+    "never leak one delivery's `Local` into a long-lived consumer loop",
+    "W3C propagation uses `extractSpanContext`/`injectSpanContext` and `localFromHeaders`/`headersFromLocal`",
+    "`messaging.destination.template` for patterned or variable subjects",
+    "`messaging.destination.name` only for low-cardinality configured literals",
+    "Never record raw identifiers outside that policy, payloads, credentials or unbounded error text",
+    "Leave status unset on success",
+    "record `Status.error` with a bounded short message, a bounded exception type and `error.type` via `Conventions.errorType`",
+    "`Tracer.inert`/`Span.inert`/`Logger.noop`/`Meter.inert`",
+    "invalid non-recording span"
+  ]
+  let readmePhrases := [
+    "depends only on `leanin-otel-api` and emits directly through `Otel.Tracer`, `Otel.Span` and `Otel.LeanIn`",
+    "does not require `Otel.Observer`"
+  ] ++ pointerCommonPhrases
+  let docsPhrases := [
+    "depends only on `leanin-otel-api` and emits directly through `Otel.Tracer`, `Otel.Span` and `Otel.LeanIn`",
+    "`Otel.Observer` is the HTTP protocol-adapter handle and is not required"
+  ] ++ pointerCommonPhrases
+
+  let readmeSub? := docSection? readmeContent "### Non-HTTP messaging adapters"
+  let readmeSub := docNormalize (readmeSub?.getD "")
+  check h "DOC1 README.md Non-HTTP messaging adapters subsection exists and nonempty"
+    (readmeSub?.isSome && !readmeSub.isEmpty)
+  check h "DOC1 README.md wiring subsections ordered consecutively"
+    (docH3Order readmeContent "## Installation and consumer wiring"
+      ["### API-only consumers", "### Non-HTTP messaging adapters",
+       "### Console/file-only final applications"])
+  docNormPhrase h "DOC1 README.md subsection link packages/api/README.md"
+    readmeSub expectedReadmeLink
+  docPhraseList h "DOC1 README.md subsection" readmeSub readmePhrases
+
+  let docsSub? := docSection? docsContent
+    "### Non-HTTP messaging adapters (API-only libraries)"
+  let docsSub := docNormalize (docsSub?.getD "")
+  check h "DOC1 docs/packages.md messaging subsection exists and nonempty"
+    (docsSub?.isSome && !docsSub.isEmpty)
+  check h "DOC1 docs/packages.md messaging subsection stops at next level-3 heading"
+    (match docsSub? with
+     | some sec =>
+         docHeadings sec 3 ==
+           ["### Non-HTTP messaging adapters (API-only libraries)"]
+     | none => false)
+  check h "DOC1 docs/packages.md wiring subsections ordered consecutively"
+    (docH3Order docsContent "## Application wiring"
+      ["### API-only consumer",
+       "### Non-HTTP messaging adapters (API-only libraries)",
+       "### Console/file-only final applications"])
+  docNormPhrase h "DOC1 docs/packages.md subsection link packages/api/README.md"
+    docsSub expectedDocsLink
+  docPhraseList h "DOC1 docs/packages.md subsection" docsSub docsPhrases
 
 def checkMessaging (h : Harness) : IO Unit := do
   checkMess1 h
   checkMess2 h
   checkMess3 h
+  checkMess4 h
 
 end OtelTest

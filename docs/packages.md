@@ -89,6 +89,33 @@ This route provides the API types, handles, `Otel.Observer`, the `Otel.Sink` con
 `Otel.Otlp`, `Otel.Export`, exporter implementations or `Otel.Testing`. Its manifest contains
 only `leanin-otel-api`, inherited `leanin` and inherited `leanin-core`.
 
+### Non-HTTP messaging adapters (API-only libraries)
+
+A messaging library or other non-HTTP adapter depends only on `leanin-otel-api` and emits
+directly through `Otel.Tracer`, `Otel.Span` and `Otel.LeanIn`; `Otel.Observer` is the HTTP
+protocol-adapter handle and is not required. The contract is documented in
+[packages/api/README.md](../packages/api/README.md).
+
+- Derive a fresh `Task.Local` per delivery from transport headers (`localFromHeaders`) or an
+  explicit parent; parent precedence is explicit valid parent, then valid
+  `spanContextOfLocal` in the delivered `Local`, then root. Run the handler under
+  `withSpan`/`inSpan`/`withSpanE`/`inSpanE`, `withSpanPinned`/`inSpanPinned` or
+  `handlerWithSpan`, and never leak one delivery's `Local` into a long-lived consumer loop.
+- W3C propagation uses `extractSpanContext`/`injectSpanContext` and
+  `localFromHeaders`/`headersFromLocal`; an invalid context emits no headers.
+- Record bounded messaging attributes only: `messaging.destination.template` for patterned or
+  variable subjects, `messaging.destination.name` only for low-cardinality configured
+  literals, `messaging.destination.subscription.name`, `messaging.consumer.group.name`, and
+  `messaging.operation.type`/`messaging.operation.name` from the bounded `Otel.Conventions`
+  value constants, with per-message ids on per-message spans and batch counts on batch
+  operations. Never record raw identifiers outside that policy, payloads, credentials or
+  unbounded error text.
+- Leave status unset on success; on failure record `Status.error` with a bounded short
+  message, a bounded exception type and `error.type` via `Conventions.errorType`.
+- `Tracer.inert`/`Span.inert`/`Logger.noop`/`Meter.inert` make the same code a no-op with an
+  invalid non-recording span; `Tracer.dynamicWith` resolves inert while no global telemetry is
+  installed.
+
 ### Console/file-only final applications
 
 A console/flat/file-only final application depends only on the core SDK. The tracked fixture
