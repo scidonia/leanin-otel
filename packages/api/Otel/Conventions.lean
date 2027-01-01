@@ -42,8 +42,93 @@ def dbSystemName : String := "db.system.name"
 def dbOperationName : String := "db.operation.name"
 def dbCollectionName : String := "db.collection.name"
 def dbNamespace : String := "db.namespace"
+/-- `messaging.system` — deprecated messaging attribute key; new code uses
+`messagingSystemName` (`messaging.system.name`) from the current OpenTelemetry messaging
+semantic conventions. -/
 def messagingSystem : String := "messaging.system"
+
+/-- `messaging.operation` — deprecated messaging attribute key; the current conventions split
+it into `messagingOperationType` (`messaging.operation.type`, one of the bounded operation
+type values) and `messagingOperationName` (`messaging.operation.name`, a bounded
+system-specific operation name). -/
 def messagingOperation : String := "messaging.operation"
+
+/-- `messaging.system.name` — the messaging system on the span (e.g. a broker product name). -/
+def messagingSystemName : String := "messaging.system.name"
+
+/-- `messaging.operation.type` — bounded operation type; use one of the
+`messagingOperationType*` value constants. -/
+def messagingOperationType : String := "messaging.operation.type"
+
+/-- `messaging.operation.name` — bounded system-specific operation name; use one of the
+`messagingOperationName*` value constants. -/
+def messagingOperationName : String := "messaging.operation.name"
+
+/-- `messaging.destination.name` — destination name; only for low-cardinality configured
+literals, prefer `messagingDestinationTemplate` for patterned or variable subjects. -/
+def messagingDestinationName : String := "messaging.destination.name"
+
+/-- `messaging.destination.template` — destination template; preferred for patterned or
+variable subjects (e.g. `orders.*`). -/
+def messagingDestinationTemplate : String := "messaging.destination.template"
+
+/-- `messaging.destination.subscription.name` — destination subscription name, for named
+subscriptions. -/
+def messagingDestinationSubscriptionName : String := "messaging.destination.subscription.name"
+
+/-- `messaging.consumer.group.name` — consumer group name, for queue groups. -/
+def messagingConsumerGroupName : String := "messaging.consumer.group.name"
+
+/-- `messaging.message.id` — message identifier; record on per-message spans only. -/
+def messagingMessageId : String := "messaging.message.id"
+
+/-- `messaging.message.body.size` — message body size in bytes. -/
+def messagingMessageBodySize : String := "messaging.message.body.size"
+
+/-- `messaging.message.conversation_id` — message conversation identifier; record on
+per-message spans only. -/
+def messagingMessageConversationId : String := "messaging.message.conversation_id"
+
+/-- `messaging.batch.message_count` — number of messages in a batch; record on batch
+operations. -/
+def messagingBatchMessageCount : String := "messaging.batch.message_count"
+
+/-- Bounded `messaging.operation.type` value: `create`. -/
+def messagingOperationTypeCreate : String := "create"
+
+/-- Bounded `messaging.operation.type` value: `send`. -/
+def messagingOperationTypeSend : String := "send"
+
+/-- Bounded `messaging.operation.type` value: `receive`. -/
+def messagingOperationTypeReceive : String := "receive"
+
+/-- Bounded `messaging.operation.type` value: `process`. -/
+def messagingOperationTypeProcess : String := "process"
+
+/-- Bounded `messaging.operation.type` value: `settle`. -/
+def messagingOperationTypeSettle : String := "settle"
+
+/-- Bounded `messaging.operation.name` value: `publish`. -/
+def messagingOperationNamePublish : String := "publish"
+
+/-- Bounded `messaging.operation.name` value: `ack`. -/
+def messagingOperationNameAck : String := "ack"
+
+/-- Bounded `messaging.operation.name` value: `nack`. -/
+def messagingOperationNameNack : String := "nack"
+
+/-- Bounded `messaging.operation.name` value: `term`. -/
+def messagingOperationNameTerm : String := "term"
+
+/-- Bounded `messaging.operation.name` value: `fetch`. -/
+def messagingOperationNameFetch : String := "fetch"
+
+/-- Bounded `messaging.operation.name` value: `request`. -/
+def messagingOperationNameRequest : String := "request"
+
+/-- Bounded `messaging.operation.name` value: `reply`. -/
+def messagingOperationNameReply : String := "reply"
+
 def rpcSystem : String := "rpc.system"
 def rpcService : String := "rpc.service"
 def rpcMethod : String := "rpc.method"
